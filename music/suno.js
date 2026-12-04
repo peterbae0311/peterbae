@@ -1276,7 +1276,8 @@ $('#sb-reset').onclick = () => {
   sb = SB_DEFAULT();
   setConcept('');
   commit();
-  flash('Theme과 모든 선택을 초기화했습니다.', 'ok');
+  clearStyle(); // 만든 스타일(Style of Music·한글·Exclude)도 함께 비운다
+  flash('Theme, 모든 선택과 스타일을 초기화했습니다.', 'ok');
 };
 $('#sb-gen').onclick = generateStyle;
 $('#sb-copy-style').onclick = () => copyOut('sb-style', 'Style of Music');

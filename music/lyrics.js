@@ -228,6 +228,21 @@ function renderPlan() {
   renderStruct($('#ly-plan-struct'), plan.map((s) => ({ name: s.name, bars: s.bars, inst: !s.key, ko: s.ko })),
     fromSong ? (plan.some((s) => s.lines) ? '가사 구조 (곡 분석 · 원곡 가사 형태)' : '가사 구조 (곡 분석)') : '가사 구조');
   ly.len.disabled = fromSong;
+  // 곡 분석 구조(Style Builder 8번) 끄기·다시 쓰기: 끄면 곡 길이로 구조를 정한다
+  const it = (typeof sb !== 'undefined' ? sb.custom?.['8'] ?? [] : []).find((x) => x.auto === 'structure' && x.secs?.length);
+  const tg = $('#ly-struct-toggle');
+  tg.hidden = !it;
+  if (it) {
+    tg.textContent = it.off ? '곡 분석 구조 다시 쓰기' : '곡 분석 구조 사용 중 · 끄기';
+    tg.title = it.off ? '원곡 구간·마디(·원곡 가사 형태)대로 가사를 만듭니다. 곡 길이는 쓰지 않아요'
+      : '끄면 곡 길이·BPM으로 가사 구조를 정합니다(Style Builder 8번의 곡 분석 구조 칩도 꺼져요)';
+    tg.onclick = () => {
+      it.off = !it.off;
+      commit(); // Style Builder 저장·표시(8번 칩)·곡 흐름까지
+      renderPlan();
+      flash(it.off ? '곡 분석 구조를 껐습니다. 이제 곡 길이를 고를 수 있어요.' : '곡 분석 구조를 다시 씁니다. 곡 길이는 쓰지 않아요.', 'ok');
+    };
+  }
   ly.len.title = fromSong ? 'Suno Style Builder 8번의 곡 분석 가사 구조를 쓰는 중이라 곡 길이는 쓰지 않습니다(8번 구조 칩을 끄면 다시 씁니다)' : '';
 }
 
