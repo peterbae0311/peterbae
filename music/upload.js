@@ -218,6 +218,23 @@ function parseLyrOut(text) {
   return out;
 }
 
+// 구간 역할(벌스·프리코러스·후렴·브리지…). 이름이 달라도(Chorus 1, Final Chorus A) 역할로 짝을 맞춘다
+const secRole = (n) => (/pre-?chorus/i.test(n) ? 'pre' : /chorus|hook|refrain/i.test(n) ? 'chorus' : /verse/i.test(n) ? 'verse'
+  : /bridge/i.test(n) ? 'bridge' : /outro/i.test(n) ? 'outro' : /intro/i.test(n) ? 'intro' : /interlude|instrumental|break|solo/i.test(n) ? 'inter' : 'other');
+// targets 각 구간에 src(곡 분석 구간)의 같은 역할 구간을 순서대로 짝짓는다. 'Final·Last'는 그 역할의 마지막, 남으면 마지막 것을 되풀이
+function alignByRole(targets, src) {
+  const pools = {};
+  src.forEach((s) => (pools[secRole(s.name)] ??= []).push(s));
+  const used = {};
+  return targets.map((t) => {
+    const p = pools[secRole(t.name)];
+    if (!p?.length) return null;
+    if (/final|last/i.test(t.name)) return p.at(-1);
+    const i = (used[secRole(t.name)] = (used[secRole(t.name)] ?? -1) + 1);
+    return p[Math.min(i, p.length - 1)];
+  });
+}
+
 // 원곡 가사로 정한 가사 구조: 구조별 가사 글의 태그 순서·이름·마디 그대로, 가사 구간엔 줄 수·줄별 음절 수·글을 붙인다.
 // 곡 분석과 구간 수·이름이 달라도(예: 후렴이 두 종류) 원곡 가사 태그를 따른다. 원곡 가사를 넣지 않았으면 null
 function origLyricSecs() {
@@ -228,8 +245,9 @@ function origLyricSecs() {
   if (!parsed.some((p) => p.lines.length)) return null;
   const analysis = lyrSections();
   const bpl = last.res.bpm < 90 ? 1 : 2;
-  return parsed.map((p) => {
-    const a = analysis.find((s) => s.name === p.name); // 같은 이름이면 노래 흐름 설명을 이어받는다
+  const pair = alignByRole(parsed, analysis); // 노래 흐름 설명은 역할이 같은 곡 분석 구간에서 이어받는다
+  return parsed.map((p, pi) => {
+    const a = analysis.find((s) => s.name === p.name) ?? pair[pi];
     // 마디 수: 태그에 적힌 값 → 없으면 가사 줄 수로(한 줄 = 느린 곡 1마디·그 밖 2마디) → 연주 구간은 곡 분석 값
     return { name: p.name, bars: p.bars || (p.lines.length ? p.lines.length * bpl : a?.bars || 4), ...(a?.en ? { ko: a.ko, en: a.en } : {}),
       ...(p.lines.length ? { lines: p.lines.length, syl: p.lines.map(sylCount), text: p.lines.join('\n') } : {}) };
@@ -240,6 +258,7 @@ function origLyricSecs() {
 function syncOrigLyrics() {
   if (typeof attachOrigLyrics === 'function') attachOrigLyrics();
   renderStructFromLyrics();
+  renderDelivery();
 }
 
 // 곡 구조의 '가사 구조'와 팝업 위쪽 구조: 원곡 가사(구조별 가사)를 넣었으면 그 구조, 없으면 곡 분석 구조
@@ -496,7 +515,7 @@ function renderDelivery() {
         const track = last.track ?? (last.track = await Analyzer.pitchTrack(last.file, 0, last.res.duration));
         const sad = last.res.scale === 'minor' || (last.hints?.mood ?? []).some((m) => ['melancholic', 'emotional', 'yearning', 'lonely', 'wistful', 'poignant', 'bittersweet', 'dreamy'].includes(m));
         last.delivery = Analyzer.sectionDelivery(last.res, secs, track, sad);
-        renderDelivery();
+        syncOrigLyrics(); // 가사 구조(Style Builder 8번)의 노래 흐름 설명도 채우고 목록을 다시 그린다
       } catch (e) {
         console.error(e);
         btn.disabled = false;
@@ -505,12 +524,23 @@ function renderDelivery() {
     };
     return;
   }
+  // 원곡 가사로 정한 구조가 있으면 그 가사 구간 이름으로 보여 준다(설명은 역할이 같은 곡 분석 구간에서)
+  // 가사 구조와 같은 구간·순서(연주 구간 포함)로 보여 준다
+  const orig = origLyricSecs();
+  if (orig?.some((s) => s.lines)) {
+    const pair = alignByRole(orig, d);
+    const rows = orig.map((s, i) => ({ name: s.name, inst: !s.lines, ko: pair[i]?.ko ?? (s.lines ? '—' : '연주'), en: pair[i]?.en ?? '' }));
+    box.innerHTML = `<ol class="r-deliv-list">${rows.map((x) => `<li><span class="sec${/Chorus/.test(x.name) && !/Pre/.test(x.name) ? ' chorus' : ''}${x.inst ? ' inst' : ''}">${esc(x.name)}</span>
+      <span class="r-deliv-ko">${x.ko}</span><small class="muted" title="Suno 가사 태그에 들어가는 영어 설명">${x.en}</small></li>`).join('')}</ol>
+      <small class="muted">원곡 가사 구조 기준 — 설명은 역할(벌스·후렴 등)이 같은 곡 분석 구간에서 가져왔어요</small>`;
+    return;
+  }
   box.innerHTML = `<ol class="r-deliv-list">${d.map((x) => `<li><span class="sec${/Chorus/.test(x.name) && !/Pre/.test(x.name) ? ' chorus' : ''}${/^(Intro|Outro|Interlude)/.test(x.name) ? ' inst' : ''}">${x.name}</span>
       <span class="r-deliv-ko">${x.ko}</span><small class="muted" title="Suno 가사 태그에 들어가는 영어 설명">${x.en}</small></li>`).join('')}</ol>`;
 }
 
 /* ---------------- 원곡 멜로디 추출 ----------------
- * 구간(가사 구조 추정에서 고름, 기본은 첫 후렴)의 가장 두드러진 선율(보통 보컬)을 Analyzer.extractMelody로 음표로 뽑는다.
+ * 구간(가사 구조 추정에서 고름, 기본은 곡 전체)의 가장 두드러진 선율(보통 보컬)을 Analyzer.extractMelody로 음표로 뽑는다.
  * 음표 그림(가로: 16분음표 칸, 세로: 음높이)으로 보여 주고, [▶ 추출 멜로디]·[▶ 원곡 같은 구간]으로 귀로 비교한다.
  * 추출 멜로디는 믹서 반주 없이 혼자 재생한다(믹서의 기본 코드 진행은 원곡 코드와 달라 부딪친다) */
 const MEL_MAX_SEC = 30; // 한 번에 뽑는 길이(길면 오래 걸림: 30초에 약 7초)
@@ -553,7 +583,7 @@ function renderMelodyRow() {
   const box = $('#r-mel');
   if (!box) return;
   const secs = melSections();
-  const pick = last.melSec ?? Math.max(0, secs.findIndex((s) => /Chorus/.test(s.name) && !/Pre/.test(s.name)));
+  const pick = last.melSec ?? 0; // 기본은 곡 전체(맨 앞 항목)
   const opts = secs.map((s, i) => `<option value="${i}"${i === pick ? ' selected' : ''}>${s.name} (${fmtT(s.start)}–${fmtT(s.full ? s.end : Math.min(s.end, s.start + MEL_MAX_SEC))})</option>`).join('');
   const m = last.melody;
   box.innerHTML = `<div class="r-mel-bar">
