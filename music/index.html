@@ -24,7 +24,7 @@
   <link rel="stylesheet" crossorigin
         href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.css">
   <!-- 파일을 고치면 ?v= 값을 올려 브라우저 캐시에 남은 예전 파일을 쓰지 않게 한다 -->
-  <link rel="stylesheet" href="style.css?v=20261205c">
+  <link rel="stylesheet" href="style.css?v=20261206a">
 </head>
 <body>
   <header class="hero">
@@ -291,6 +291,16 @@
                 <label><b>화자</b> <select id="ly-speaker" aria-label="화자와 말투"></select></label>
                 <label class="ly-msg"><b>핵심 메시지</b> <input id="ly-message" maxlength="120" autocomplete="off" placeholder="선택 · 예: 꿈꾸던 어른은 아니어도 오늘을 버틴 나는 괜찮다"></label>
               </div>
+              <details class="ly-story" id="ly-story" open>
+                <summary><b>노래 이야기</b> <small class="muted">선택 · 비워 둔 칸은 AI가 주제를 보고 먼저 이야기를 설계해요</small></summary>
+                <div class="ly-story-grid">
+                  <label>화자와 순간 <input data-story="moment" maxlength="120" autocomplete="off" placeholder="예: 서른둘, 야근 끝나고 혼자 탄 마지막 지하철"></label>
+                  <label>구체적 사건 <input data-story="event" maxlength="120" autocomplete="off" placeholder="예: 엄마 전화에 '잘 지내'라고 거짓말한 날"></label>
+                  <label>숨긴 감정 <input data-story="hidden" maxlength="120" autocomplete="off" placeholder="예: 누가 '힘들지?' 한마디 해 주길 바람"></label>
+                  <label>후렴에서 하고 싶은 말 <input data-story="say" maxlength="120" autocomplete="off" placeholder="예: 나 사실 많이 지쳤다고 말해도 될까"></label>
+                  <label>마지막 여운 <input data-story="end" maxlength="120" autocomplete="off" placeholder="예: 내일도 출근하지만, 오늘 밤은 조금 울어도 된다"></label>
+                </div>
+              </details>
             </div>
             <!-- 금지 표현: 주제·메모 아래 한 줄(전체 폭) -->
             <details class="ly-banned" id="ly-banned" open>
@@ -458,7 +468,7 @@
   <script src="upload.js?v=20261205g"></script>
   <script src="suno.js?v=20261205a"></script>
   <script src="songs.js?v=20261107d"></script>
-  <script src="lyrics.js?v=20261205e"></script>
+  <script src="lyrics.js?v=20261206a"></script>
   <script src="ref.js?v=20261109a"></script>
 </body>
 </html>

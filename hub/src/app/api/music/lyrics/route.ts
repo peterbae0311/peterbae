@@ -52,6 +52,12 @@ EXPRESSION: when an expression style is given, write in that style. It overrides
 they conflict, but every line must still be natural and singable.
 SPEAKER / CORE MESSAGE: when given, keep that speaker and speech level through the whole song, and make the title and the
 chorus hook express the core message.
+STORY: write a real person's story, not an essay about the theme. Before writing, decide (in the "story" field) who the
+speaker is and the exact moment, one concrete event, the feeling they hide, what the chorus confesses or asks, and how the
+feeling changes by the end — use the user's story notes where given. Every verse scene must include one line of what the
+speaker feels in that moment (never just a list of actions). Do not reuse the key words of the theme sentence; show them
+instead. Do not open the chorus with a comfort slogan ("it's okay") unless the verses have already shown the moment that
+earns it; the chorus is a confession or a question, not a motto.
 Before answering, run the SELF-CHECK silently, fix anything that fails, and output only the fixed result.
 
 RULES
@@ -123,6 +129,8 @@ SELF-CHECK (do not output)
 OUTPUT
 Fill in the JSON template given by the user and return ONLY that JSON, no Markdown or extra text.
 - Replace every "" with your text. Keep every slot: do not add, remove or merge lines or sections.
+- story: fill it FIRST with three short lines (speaker and moment / concrete event and hidden feeling / how the feeling
+  changes), then write the lyrics from it.
 - titles: fill each "title" with an English song title of EXACTLY the given number of "words" (count words strictly;
   a one-word title is a single word). Make the three titles different, modern and not cliché;
   the chorus hook or a key image is a good source.`;
@@ -142,8 +150,8 @@ KOREAN MODE — this song is SUNG IN KOREAN. This section overrides any conflict
     message directly. The chorus hook line repeats at least twice.
   - LINE LENGTH: count Hangul syllables (each Hangul character is one syllable). Most lines 6-12 syllables, never more
     than 16. Split long thoughts across two lines.
-  - SYLLABLES: where a line has "syl", the "ko" line must have about that many Hangul syllables (within ±1) so it fits
-    the reference melody.
+  - SYLLABLES: where a line has "syl", the "ko" line should have about that many Hangul syllables (aim for ±1) so it fits
+    the reference melody (±2 is acceptable; if matching the count makes a line unnatural, choose the natural line).
   - Rhyme is optional; similar endings and repeated sounds are enough. Never break grammar or meaning for a rhyme.
 - titles: Korean titles in Hangul; "words" is the number of Korean words (어절).`;
 
@@ -156,6 +164,7 @@ type Sec = { name: string; lines: number; syl?: number[] };
 function template(sections: Sec[], ko = false) {
   return JSON.stringify({
     // 제목 단어 수: 1단어 70% · 2단어 20% · 3단어 10%(후보마다 따로 뽑음)
+    story: '',
     titles: [titleWords(), titleWords(), titleWords()].map((words) => ({ words, title: '' })),
     sections: sections.map((s) => ({
       name: s.name,
@@ -182,6 +191,10 @@ export async function POST(request: NextRequest) {
   const expr = (Array.isArray(body?.expr) ? body.expr : []).map((x: unknown) => str(x, 160)).filter(Boolean).slice(0, 2) as string[];
   const speaker = str(body?.speaker, 160);
   const message = str(body?.message, 200);
+  // 노래 이야기(선택): 화자와 순간 · 구체적 사건 · 숨긴 감정 · 후렴에서 하고 싶은 말 · 마지막 여운
+  const STORY_KEYS: [string, string][] = [['moment', 'Speaker and moment'], ['event', 'Concrete event'], ['hidden', 'Hidden feeling'],
+    ['say', 'What the chorus really wants to say'], ['end', 'Feeling to leave at the end']];
+  const storyNotes = STORY_KEYS.map(([k, label]) => [label, str(body?.story?.[k], 160)]).filter(([, v]) => v);
   // 참고 가사 줄들의 실제 음절 범위 [최소, 최대] — 있으면 일반 기준(6~12, 최대 16) 대신
   const sr = Array.isArray(body?.sylRange) ? body.sylRange : [];
   const sylRange = Number.isInteger(sr[0]) && Number.isInteger(sr[1]) && sr[0] >= 1 && sr[1] >= sr[0] && sr[1] <= 40 ? [sr[0] as number, sr[1] as number] : null;
@@ -213,6 +226,7 @@ export async function POST(request: NextRequest) {
     expr.length ? `Expression style: ${expr.join('; ')}.` : '',
     speaker ? `Speaker: ${speaker}.` : '',
     message ? `Core message (the title and chorus hook must express it): ${message}` : '',
+    storyNotes.length ? `Story notes (follow them; decide anything missing yourself):\n${storyNotes.map(([l, v]) => `- ${l}: ${v}`).join('\n')}` : '',
     ko && sylRange ? `Line length for this song: like the reference, each "ko" line has ${sylRange[0]}-${sylRange[1]} Hangul syllables (this replaces the general 6-12 / max 16 guideline).` : '',
     checks.length ? `Quality checks (add these to your silent SELF-CHECK and fix anything that fails):\n${checks.map((c) => `- ${c}`).join('\n')}` : '',
     ref ? `Reference lyrics (FORM ONLY — match line counts, syllables and word rhythm; never reuse their words, phrases, images or hook):\n${ref}` : '',

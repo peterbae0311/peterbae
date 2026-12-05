@@ -575,6 +575,11 @@ body.no-board #board { display: none; } /* 제목·가사·Suno 작곡·인기�
 .ly-msg { flex: 1 1 360px; }
 .ly-msg input { flex: 1; min-width: 0; }
 .ly-checks { margin-top: 12px; }
+/* 노래 이야기 */
+.ly-story summary { cursor: pointer; }
+.ly-story-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 8px 14px; margin-top: 8px; }
+.ly-story-grid label { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.ly-story-grid input { flex: 1; min-width: 0; font: inherit; font-size: 13px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--field-bg); color: var(--text); }
 /* 가사 구조 편집: 칩 ×로 빼기, 끌어서 순서 바꾸기, 끝에 구간 추가 */
 .ly-plan-row .sec.edit { display: inline-flex; align-items: center; gap: 2px; cursor: grab; padding-right: 3px; }
 .ly-plan-row .sec.edit.drag-over { outline: 2px dashed var(--accent); outline-offset: 1px; }

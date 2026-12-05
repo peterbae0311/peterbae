@@ -35,6 +35,16 @@ lyState.styleKo ??= '';
 lyState.refOn ??= true;
 if (!Array.isArray(lyState.expr)) lyState.expr = ['plain'];
 lyState.speaker ??= 'auto';
+// 노래 이야기(선택): 화자와 순간 · 구체적 사건 · 숨긴 감정 · 후렴에서 하고 싶은 말 · 마지막 여운
+lyState.story = { moment: '', event: '', hidden: '', say: '', end: '', ...lyState.story };
+const STORY = [['moment', '화자와 순간', 'speaker and moment'], ['event', '구체적 사건', 'one concrete event'], ['hidden', '숨긴 감정', 'hidden feeling'],
+  ['say', '후렴에서 하고 싶은 말', 'what the chorus really wants to say'], ['end', '마지막 여운', 'feeling to leave at the end']];
+// 주제: 원곡 분석의 리듬·분위기 설명은 작사에 잡음이라 빼고, 한글이 있으면 한글만(영어 중복 방지). '주제:' 이름표도 뗀다
+const themeForLyrics = () => {
+  const pick = (t) => t.split('\n').map((l) => l.trim()).filter((l) => l && !/^(리듬|분위기|Rhythm|Mood)\s*:/i.test(l))
+    .map((l) => l.replace(/^(주제|Theme)\s*:\s*/i, '')).join(' / ');
+  return pick(ly.themeKo.value) || pick(ly.theme.value);
+};
 // 품질 검증 항목(기본 8개, 더하고 뺄 수 있음)
 const CHECKS_DEFAULT = ['진부하거나 상투적인 표현이 포함되어 있는가?', '제목과 핵심 메시지가 일치하는가?', '화자의 시점과 등장인물의 관계가 일관되는가?',
   '구간별 감정 전개가 자연스러운가?', '후렴이 간결하고 기억하기 쉬운가?', '문장의 길이와 음절 수가 가창에 적합한가?',
@@ -357,7 +367,7 @@ async function generateLyrics() {
   const plan = lyricsPlan(bpm);
   const sections = uniqueSections(plan, bpm);
   // 주제·메모: 영어와 한글을 함께 보낸다(AI 지시는 한글 메모도 읽는다)
-  const theme = [ly.theme.value.trim(), ly.themeKo.value.trim()].filter(Boolean).join('\n').slice(0, 600);
+  const theme = themeForLyrics().slice(0, 600);
   const payload = {
     style, theme, sections,
     length: `about ${fmtLen(totalBars(plan) * 240 / bpm)} at ${bpm} BPM (${barsPerLine(bpm) === 1 ? '1 bar' : '2 bars'} per lyric line)`,
@@ -372,6 +382,7 @@ async function generateLyrics() {
     message: lyState.message.trim(),
     checks: lyState.checks.slice(0, 20),
     sylRange: refSylRange(),
+    story: Object.fromEntries(STORY.map(([k]) => [k, (lyState.story[k] ?? '').trim()]).filter(([, v]) => v)),
   };
   ly.gen.disabled = true;
   const t0 = performance.now();
@@ -697,51 +708,63 @@ function claudePrompt() {
   const ref = lyState.refOn ? refText() : '';
   const expr = exprPicked();
   const sp = speakerOf();
-  const theme = [ly.themeKo.value.trim(), ly.theme.value.trim()].filter(Boolean).join('\n');
+  const theme = themeForLyrics();
+  const story = STORY.filter(([k]) => (lyState.story[k] ?? '').trim());
   const L = [];
   L.push('# 작사 요청 (Suno AI용)', '', `당신은 ${ko ? '한국 대중음악' : '영미 팝'} 작사가입니다. 아래 조건에 맞춰 새 노래 가사를 써 주세요.`, '');
   L.push('## 1. 기본 정보');
   L.push(`- 가사 언어: ${ko ? '한국어 (Suno가 부를 가사) · 줄마다 영어 뜻도 함께' : '영어 (Suno가 부를 가사) · 줄마다 한글 뜻도 함께'}`);
   L.push(`- BPM: ${bpm} · 예상 길이 ${fmtLen(bars * 240 / bpm)} · 가사 한 줄 = ${barsPerLine(bpm)}마디(약 ${(barsPerLine(bpm) * 240 / bpm).toFixed(1)}초)`);
   if (ly.style.value.trim()) L.push(`- 스타일: ${ly.style.value.trim()}`);
-  if (ly.styleKo.value.trim()) L.push(`- 스타일(한글): ${ly.styleKo.value.trim()}`);
-  if (theme) L.push(`- 주제: ${theme.replace(/\n/g, ' / ')}`);
+  if (theme) L.push(`- 주제: ${theme}`);
   if (lyState.message.trim()) L.push(`- 핵심 메시지: ${lyState.message.trim()} (제목과 후렴이 이 메시지를 담을 것)`);
   if (sp) L.push(`- 화자: ${SPEAKERS.find((x) => x.id === lyState.speaker).ko}`);
   if (expr.length) L.push(`- 표현 스타일: ${expr.map((x) => `${x.ko}(${x.desc})`).join(', ')}`);
-  L.push('', '## 2. 가사 구조 (반드시 지킬 것)', '아래 순서와 구간별 줄 수를 그대로 지키고, 구간을 더하거나 빼거나 합치지 마세요.');
+  // 노래 이야기: 적은 칸은 그대로 따르고, 빈 칸은 먼저 설계하게 한다
+  L.push('', '## 2. 노래 이야기');
+  story.forEach(([k, label]) => L.push(`- ${label}: ${lyState.story[k].trim()}`));
+  L.push(story.length < STORY.length
+    ? `- ${story.length ? '비어 있는 항목(' + STORY.filter(([k]) => !(lyState.story[k] ?? '').trim()).map(([, l]) => l).join(', ') + ')은' : '아래 항목은'} 주제를 바탕으로 직접 정해 주세요: 누가 언제 어디서, 어떤 구체적인 일을 겪고, 무엇을 숨기고 있으며, 후렴에서 무엇을 고백하고, 끝에서 마음이 어떻게 달라지는지`
+    : '- 위 이야기를 벗어나지 말고, 이 화자의 하루처럼 구체적으로 써 주세요');
+  L.push('', '## 3. 가사 구조 (반드시 지킬 것)', '아래 순서와 구간별 줄 수를 그대로 지키고, 구간을 더하거나 빼거나 합치지 마세요.');
   const seen = new Set();
   plan.forEach((s) => {
     const tag = `[${s.name} – ${s.bars} Bars${s.en ? `: ${s.en}` : ''}]`;
     if (!s.key) return L.push(`${tag} 연주 (가사 없음)`);
     const lines = s.lines ?? sectionLines(s.bars, bpm, s.key);
-    const same = seen.has(s.key) ? ` · ${s.key === s.name ? '앞과' : `${s.key}와`} 같은 가사` : '';
+    // 마지막 후렴은 같은 가사라도 끝 1~2줄은 바꿔 달라진 마음을 보여 줘도 된다
+    const same = seen.has(s.key) ? ` · ${s.key === s.name ? '앞과' : `${s.key}와`} 같은 가사${/final|last/i.test(s.name) ? '(마지막 1~2줄은 바꿔 달라진 마음을 보여 줘도 됨)' : ''}` : '';
     seen.add(s.key);
     L.push(`${tag} ${lines}줄${s.syl ? ` · 줄별 음절 ${s.syl.slice(0, lines).join('/')}` : ''}${same}${s.ko ? ` · 부르는 방식: ${s.ko}` : ''}`);
   });
   if (ref) {
-    L.push('', '## 3. 참고 가사 (형식만 참고)', '아래 원곡 가사의 구간별 줄 수, 줄마다의 음절 수, 어절 리듬만 맞춰 주세요.',
+    L.push('', '## 4. 참고 가사 (형식만 참고)', '아래 원곡 가사의 구간별 줄 수, 줄마다의 음절 수, 어절 리듬만 맞춰 주세요.',
       '원곡의 단어·문장·이미지·후렴 문구는 절대 그대로 쓰거나 비슷하게 바꿔 쓰지 마세요. 내용은 위 주제로 새로 씁니다.', '```', ref, '```');
   }
-  L.push('', `## ${ref ? 4 : 3}. 작성 규칙`);
+  L.push('', `## ${ref ? 5 : 4}. 작성 규칙`);
   if (ko) {
     L.push('- 요즘 사람들이 실제로 말하는 자연스러운 한국어 (번역투·고어체·옛 발라드 상투어 금지)');
     L.push('- 말투(반말/존댓말)와 화자 시점을 곡 전체에서 통일');
     const rg = refSylRange();
-    L.push(rg ? `- 한 줄은 원곡처럼 ${rg[0]}~${rg[1]}음절. 음절 수가 지정된 줄은 ±1 안으로` : '- 한 줄은 대부분 6~12음절, 최대 16음절. 음절 수가 지정된 줄은 ±1 안으로');
+    L.push(rg ? `- 한 줄은 원곡처럼 ${rg[0]}~${rg[1]}음절. 음절 수가 지정된 줄은 ±2 안으로 (음절을 맞추느라 말이 어색해지면 자연스러움을 우선)`
+      : '- 한 줄은 대부분 6~12음절, 최대 16음절. 음절 수가 지정된 줄은 ±2 안으로 (말이 어색해지면 자연스러움을 우선)');
   } else {
     L.push('- Everyday spoken modern English; contractions are fine; no old-pop clichés or archaic words');
     L.push('- Keep the speaker (I / you / we) and tone consistent through the song');
     L.push('- Each line about 4-8 words (max 10); where a syllable count is given, stay within ±2');
   }
-  L.push('- 벌스는 구체적인 장면·행동·사물로 감정을 보여 주고, 후렴은 핵심 메시지를 짧고 분명하게');
+  L.push('- 벌스는 구체적인 장면·행동·사물로 보여 주되, 장면마다 화자가 그 순간 느낀 것을 한 줄은 꼭 넣기 (행동만 나열하지 않기)');
+  L.push('- 주제를 설명하지 말고 이야기로 보여 주기: 주제 문장에 쓰인 단어(예: 주제의 핵심 낱말)를 가사에 그대로 쓰지 않기');
+  L.push('- "괜찮아" 같은 위로 문구를 결론처럼 먼저 쓰지 말기. 그 말이 나올 수밖에 없는 순간(무너지는 장면, 숨긴 마음)을 먼저 보여 주기');
+  L.push('- 후렴은 슬로건이 아니라 화자가 정말 하고 싶은 말(고백이나 질문)을 짧고 분명하게');
   L.push('- 후렴의 훅 문장은 후렴 안에서 2번 이상 반복');
   L.push('- 구간이 지날수록 감정이 자연스럽게 깊어지거나 바뀌게 (같은 말만 되풀이하지 않기)');
   L.push('- 운을 맞추려고 문법이나 의미를 깨뜨리지 않기');
   L.push('- 악기·장르 이름, 편곡 지시, 마디 수, 곡 제목을 가사 줄에 넣지 않기');
-  if (banned.length) L.push('', `## ${ref ? 5 : 4}. 금지 표현 (비슷한 변형도 금지)`, banned.join(', '));
-  const n0 = (ref ? 5 : 4) + (banned.length ? 1 : 0);
+  if (banned.length) L.push('', `## ${ref ? 6 : 5}. 금지 표현 (비슷한 변형도 금지)`, banned.join(', '));
+  const n0 = (ref ? 6 : 5) + (banned.length ? 1 : 0);
   L.push('', `## ${n0}. 출력 형식`);
+  L.push('0) 이야기 설계 3줄 — 가사를 쓰기 전에 먼저: ① 화자와 순간 ② 구체적 사건과 숨긴 감정 ③ 처음과 끝에서 달라지는 마음');
   L.push(`1) 제목 후보 3개 (${ko ? '한글' : '영어'}, 짧게)`);
   L.push(`2) Suno 가사 — 코드 블록 하나에, 위 구조의 태그 줄([Verse 1 – 8 Bars] 등)을 그대로 쓰고 그 아래 가사 줄. 반복되는 후렴도 실제 순서대로 모두 적고, 연주 구간은 태그 아래 [Instrumental], 마지막에 [End]`);
   L.push(`3) 같은 형식의 ${ko ? '영어 뜻' : '한글 뜻'} (별도 코드 블록)`);
@@ -941,6 +964,8 @@ $('#ly-reset').onclick = () => {
   Object.assign(lyState, { style: '', len: 0, bpm: 0, theme: '', cleared: true, versions: [], cur: -1, manual: { title: '', en: '', ko: '' } });
   ly.style.value = ly.theme.value = ly.bpm.value = ly.len.value = ly.styleKo.value = ly.themeKo.value = '';
   lyState.styleKo = lyState.themeKo = '';
+  lyState.story = { moment: '', event: '', hidden: '', say: '', end: '' };
+  document.querySelectorAll('[data-story]').forEach((el) => { el.value = ''; });
   ly.mTitle.value = ly.mEn.value = ly.mKo.value = '';
   ly.styleSrc.textContent = '';
   saveLy();
@@ -960,6 +985,10 @@ document.querySelectorAll('[data-ly-copy]').forEach((b) => {
   };
 });
 $('#ly-ref').onchange = (e) => { lyState.refOn = e.target.checked; saveLy(); renderLyForm(); };
+document.querySelectorAll('[data-story]').forEach((el) => {
+  el.value = lyState.story[el.dataset.story] ?? '';
+  el.oninput = () => { lyState.story[el.dataset.story] = el.value; saveLy(); };
+});
 $('#ly-speaker').onchange = (e) => { lyState.speaker = e.target.value; saveLy(); };
 $('#ly-message').oninput = (e) => { lyState.message = e.target.value; saveLy(); };
 // [Claude용 요청 복사]: 팝업에 요청 내용을 보여 주고(고칠 수 있음) 복사 아이콘으로 복사
