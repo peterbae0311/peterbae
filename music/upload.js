@@ -1021,9 +1021,11 @@ function renderWeb() {
     `<label class="w-chk"><input type="checkbox" data-use="${k}"${w.use[k] ? ' checked' : ''}> ${label}</label>`).join('')}</div>` : '';
   box.innerHTML = `
     <h4>웹에서 찾은 원곡 정보: ${esc(w.song)}${w.artist ? ` — ${esc(w.artist)}` : ''}</h4>
-    ${w.themeKo ? `<p><b>주제</b> ${esc(w.themeKo)}</p>` : ''}
-    ${w.rhythmKo ? `<p><b>리듬</b> ${esc(w.rhythmKo)}</p>` : ''}
-    ${w.moodKo ? `<p><b>분위기</b> ${esc(w.moodKo)}</p>` : ''}
+    <div class="w-edit">
+      ${[['theme', '주제'], ['rhythm', '리듬'], ['mood', '분위기']].map(([k, label]) => `<label class="w-edit-row"><b>${label}</b>
+        <textarea data-wf="${k}" rows="2" spellcheck="false" aria-label="원곡 ${label} 설명">${esc(w[`${k}Ko`] ?? '')}</textarea></label>`).join('')}
+      <small class="muted">고칠 수 있어요. 고친 항목은 영어 설명을 지우고, Suno Style Builder [생성] 때 한글을 다시 영어로 번역해요(배포 사이트).</small>
+    </div>
     <div class="chips"><span class="w-label">리듬</span>${chips('feel', w.rhythm)}</div>
     <div class="chips"><span class="w-label">분위기</span>${chips('mood', w.mood)}${w.energy ? chips('energy', [w.energy]) : ''}</div>
     ${tagRow}
@@ -1036,6 +1038,16 @@ function renderWeb() {
         <small class="muted">바꾸면 위 분석 결과의 고른 항목(리듬·분위기·에너지)과 Suno Style이 함께 바뀝니다. 주제는 Suno Style Builder [곡 분석 불러오기] 때 Theme에 들어갑니다.</small>
       </div>
     </div>`;
+  // 주제·리듬·분위기 설명 고치기
+  w.orig ??= { themeKo: w.themeKo, themeEn: w.themeEn, rhythmKo: w.rhythmKo, rhythmEn: w.rhythmEn, moodKo: w.moodKo, moodEn: w.moodEn };
+  box.querySelectorAll('[data-wf]').forEach((ta) => {
+    ta.oninput = () => {
+      const k = ta.dataset.wf;
+      const v = ta.value.trim();
+      w[`${k}Ko`] = v;
+      w[`${k}En`] = v === (w.orig[`${k}Ko`] ?? '').trim() ? w.orig[`${k}En`] : '';
+    };
+  });
   // 고른 항목만 웹 값으로(고르지 않은 항목은 소리 분석 값 그대로)
   const webSel = () => ({ rhythm: w.use.rhythm ? w.rhythm : [], mood: w.use.mood ? w.mood : [], energy: w.use.energy ? w.energy : '' });
   const hasSel = (x) => x.rhythm.length || x.mood.length || x.energy;

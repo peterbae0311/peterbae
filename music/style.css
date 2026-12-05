@@ -783,6 +783,12 @@ body.no-board #board { display: none; } /* 제목·가사·Suno 작곡·인기�
 .web-result { margin-top: 10px; padding: 12px 14px; border-radius: 10px; background: var(--accent-faint); font-size: 13px; display: flex; flex-direction: column; gap: 8px; }
 .web-result h4 { margin: 0; font-size: 13.5px; }
 .web-result p { margin: 0; line-height: 1.55; }
+/* 원곡 정보: 주제·리듬·분위기 설명 고치기 */
+.w-edit { display: flex; flex-direction: column; gap: 6px; }
+.w-edit-row { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 8px; align-items: start; }
+.w-edit-row b { padding-top: 6px; font-size: 12.5px; }
+.w-edit-row textarea { width: 100%; min-width: 0; font: inherit; font-size: 13px; line-height: 1.5; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--field-bg); color: var(--text); resize: vertical; }
+.w-edit small { font-size: 12px; }
 .web-result .chips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .web-result .w-label { font-size: 12px; font-weight: 700; color: var(--text); min-width: 52px; }
 .web-result ol { margin: 0; padding-left: 18px; font-size: 12px; }
