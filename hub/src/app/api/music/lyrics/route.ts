@@ -45,6 +45,13 @@ softer, reflective words where the melody falls.
 SYLLABLES: a template line may carry "syl" — the syllable count of the reference song's line in that slot, sung to the
 same melody. Write that "en" line so it is sung with about that many syllables (within ±2) and keep the section's line
 count; a long "syl" line may run past the usual 4-8 words (still 10 words at most). Never copy or translate the reference song.
+REFERENCE: the user may give reference lyrics (an existing song). Use them for FORM ONLY: match each section's line
+count, each line's syllable count and its word rhythm. Never reuse or closely paraphrase their words, phrases, images or
+hook; write completely new lyrics for the given theme.
+EXPRESSION: when an expression style is given, write in that style. It overrides rule 1's plain-speech preference where
+they conflict, but every line must still be natural and singable.
+SPEAKER / CORE MESSAGE: when given, keep that speaker and speech level through the whole song, and make the title and the
+chorus hook express the core message.
 Before answering, run the SELF-CHECK silently, fix anything that fails, and output only the fixed result.
 
 RULES
@@ -107,6 +114,11 @@ SELF-CHECK (do not output)
 - Does any banned recent image (e.g. coffee, neon) or hook appear anywhere?
 - Does every section have exactly the number of lines in the template?
 - Where a line has "syl", is the "en" line sung with about that many syllables (±2)?
+- Do the title and the chorus carry one clear core message?
+- Is the speaker's point of view and relationship to the other person consistent?
+- Does the emotion develop naturally from section to section, instead of repeating the same statement?
+- Is the chorus short and easy to remember? Is any line repeated without purpose?
+- Is any word, phrase or image taken from the reference lyrics?
 
 OUTPUT
 Fill in the JSON template given by the user and return ONLY that JSON, no Markdown or extra text.
@@ -165,6 +177,16 @@ export async function POST(request: NextRequest) {
   const length = str(body?.length, 120); // 예: "about 2:55 at 121 BPM (2 bars per lyric line)" — 90 BPM 미만은 1 bar
   const plan = str(body?.plan, 1600); // 곡 분석의 구간별 노래 흐름 [설명]이 붙으면 길어진다 // 예: "Intro 4 bars (instrumental) > Verse 1 8 > … > Final Chorus 16 (same lyrics as Chorus)"
   const ending = str(body?.ending, 120);
+  // 참고 가사(형식만) · 표현 스타일 · 화자 · 핵심 메시지
+  const ref = str(body?.ref, 2500);
+  const expr = (Array.isArray(body?.expr) ? body.expr : []).map((x: unknown) => str(x, 160)).filter(Boolean).slice(0, 2) as string[];
+  const speaker = str(body?.speaker, 160);
+  const message = str(body?.message, 200);
+  // 참고 가사 줄들의 실제 음절 범위 [최소, 최대] — 있으면 일반 기준(6~12, 최대 16) 대신
+  const sr = Array.isArray(body?.sylRange) ? body.sylRange : [];
+  const sylRange = Number.isInteger(sr[0]) && Number.isInteger(sr[1]) && sr[0] >= 1 && sr[1] >= sr[0] && sr[1] <= 40 ? [sr[0] as number, sr[1] as number] : null;
+  // 화면의 품질 검증 항목(기본 8개 + 사용자가 더한 것)
+  const checks = (Array.isArray(body?.checks) ? body.checks : []).map((x: unknown) => str(x, 120)).filter(Boolean).slice(0, 20) as string[];
   // 화면의 금지 표현 목록(트렌디하지 않은 단어·클리셰 등). 사용자가 더하고 뺀다
   const banned = (Array.isArray(body?.banned) ? body.banned : [])
     .map((b: unknown) => str(b, 40)).filter(Boolean).slice(0, 80) as string[];
@@ -188,6 +210,12 @@ export async function POST(request: NextRequest) {
     length ? `Target length: ${length}.` : '',
     plan ? `Song plan: ${plan}.` : '',
     ending ? `Planned ending: ${ending}.` : '',
+    expr.length ? `Expression style: ${expr.join('; ')}.` : '',
+    speaker ? `Speaker: ${speaker}.` : '',
+    message ? `Core message (the title and chorus hook must express it): ${message}` : '',
+    ko && sylRange ? `Line length for this song: like the reference, each "ko" line has ${sylRange[0]}-${sylRange[1]} Hangul syllables (this replaces the general 6-12 / max 16 guideline).` : '',
+    checks.length ? `Quality checks (add these to your silent SELF-CHECK and fix anything that fails):\n${checks.map((c) => `- ${c}`).join('\n')}` : '',
+    ref ? `Reference lyrics (FORM ONLY — match line counts, syllables and word rhythm; never reuse their words, phrases, images or hook):\n${ref}` : '',
     banned.length ? `Banned words and phrases (never use them or close variants anywhere in the lyrics or titles): ${banned.join(', ')}.` : '',
     ko ? 'Sung language: Korean (write "ko" as the sung lyric, "en" as its English meaning).' : '',
     `Template:\n${template(sections, ko)}`,

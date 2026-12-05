@@ -24,7 +24,7 @@
   <link rel="stylesheet" crossorigin
         href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.css">
   <!-- 파일을 고치면 ?v= 값을 올려 브라우저 캐시에 남은 예전 파일을 쓰지 않게 한다 -->
-  <link rel="stylesheet" href="style.css?v=20261122j">
+  <link rel="stylesheet" href="style.css?v=20261205c">
 </head>
 <body>
   <header class="hero">
@@ -279,6 +279,19 @@
                 <textarea id="ly-theme-ko" rows="3" maxlength="600" placeholder="예: 가을 드라이브에서 다시 사랑에 빠지는 설렘"></textarea>
               </div>
             </div>
+            <!-- 참고 가사 · 표현 스타일 · 화자 · 핵심 메시지 -->
+            <div class="ly-form ly-ai-only">
+              <div class="ly-ref-row">
+                <label class="ly-chk"><input type="checkbox" id="ly-ref" checked> <b>참고 가사</b></label>
+                <small class="muted" id="ly-ref-info"></small>
+                <details class="ly-ref-view" id="ly-ref-view" hidden><summary>보기</summary><pre id="ly-ref-text"></pre></details>
+              </div>
+              <div class="ly-expr-row"><b>표현 스타일</b><span id="ly-expr" class="ly-chips" role="group" aria-label="가사 표현 스타일"></span><small class="muted">최대 2개</small></div>
+              <div class="ly-voice-row">
+                <label><b>화자</b> <select id="ly-speaker" aria-label="화자와 말투"></select></label>
+                <label class="ly-msg"><b>핵심 메시지</b> <input id="ly-message" maxlength="120" autocomplete="off" placeholder="선택 · 예: 꿈꾸던 어른은 아니어도 오늘을 버틴 나는 괜찮다"></label>
+              </div>
+            </div>
             <!-- 금지 표현: 주제·메모 아래 한 줄(전체 폭) -->
             <details class="ly-banned" id="ly-banned" open>
               <summary>금지 표현 <span id="ly-banned-n" class="muted"></span> <small class="muted">— AI에 쓰지 말라고 전하고, 가사에 들어가면 아래에 표시해요</small></summary>
@@ -288,8 +301,17 @@
                 <button type="button" class="ghost ly-banned-reset" id="ly-banned-reset" title="금지 표현을 처음 목록으로 되돌립니다">기본 목록으로</button>
               </div>
             </details>
+            <details class="ly-banned ly-checks ly-ai-only" id="ly-checks" open>
+              <summary>품질 검증 항목 <span id="ly-checks-n" class="muted"></span> <small class="muted">— AI가 쓴 뒤 스스로 점검하고, Claude 요청에는 점검표로 들어가요</small></summary>
+              <div class="ly-banned-box">
+                <span id="ly-checks-chips" class="ly-chips"></span>
+                <input type="text" id="ly-checks-input" class="sb-custom-input" maxlength="120" spellcheck="false" placeholder="+ 검증 항목 적고 Enter" aria-label="품질 검증 항목 추가">
+                <button type="button" class="ghost ly-banned-reset" id="ly-checks-reset" title="품질 검증 항목을 기본 8개로 되돌립니다">기본 목록으로</button>
+              </div>
+            </details>
             <div class="ly-row ly-gen-row ly-ai-only">
               <button class="primary" id="ly-gen">가사 생성</button>
+              <button class="ghost" id="ly-claude" title="위 항목을 정형화된 작사 요청으로 만들어 보여 줍니다. 복사해서 Claude에 붙여넣고, 받은 가사는 [직접 입력]에 붙여넣으면 품질 검증까지 돼요">Claude용 요청 복사</button>
               <span class="ly-ver" id="ly-ver-box" hidden>
                 <button class="ghost" id="ly-prev" aria-label="이전 버전">◀</button><span id="ly-ver"></span><button class="ghost" id="ly-next" aria-label="다음 버전">▶</button>
               </span>
@@ -394,6 +416,18 @@
       </form>
     </dialog>
 
+    <dialog id="ly-claude-dialog" class="song-dialog lyr-dialog" aria-labelledby="ly-claude-title">
+      <div class="lyr-wrap">
+        <div class="sd-head"><h2 id="ly-claude-title">Claude 작사 요청</h2><button type="button" class="ghost" id="ly-claude-close" aria-label="닫기">닫기</button></div>
+        <div class="ly-claude-bar">
+          <button type="button" class="sd-copy" id="ly-claude-copy" aria-label="작사 요청 복사" title="작사 요청 복사"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+          <small class="muted">복사해서 Claude 새 대화에 붙여넣으세요(여기서 고쳐도 돼요). 받은 Suno 가사는 [직접 입력]에 붙여넣으면 품질 검증까지 돼요.</small>
+          <a class="ghost ly-claude-open" href="https://claude.ai/new" target="_blank" rel="noopener">Claude 열기 ↗</a>
+        </div>
+        <div class="ly-claude-body"><textarea id="ly-claude-text" rows="26" spellcheck="false" aria-label="Claude 작사 요청 내용"></textarea></div>
+      </div>
+    </dialog>
+
     <dialog id="lyr-dialog" class="song-dialog lyr-dialog" aria-labelledby="lyr-dialog-title">
       <div class="lyr-wrap">
         <div class="sd-head"><h2 id="lyr-dialog-title">가사 구조별 가사</h2><button type="button" class="ghost" id="lyr-close" aria-label="닫기">닫기</button></div>
@@ -421,10 +455,10 @@
   <script src="app.js?v=20261112a"></script>
   <script src="melody.js?v=20261111g"></script>
   <script src="arrange.js?v=20261121a"></script>
-  <script src="upload.js?v=20261122h"></script>
-  <script src="suno.js?v=20261204a"></script>
+  <script src="upload.js?v=20261205d"></script>
+  <script src="suno.js?v=20261205a"></script>
   <script src="songs.js?v=20261107d"></script>
-  <script src="lyrics.js?v=20261204a"></script>
+  <script src="lyrics.js?v=20261205e"></script>
   <script src="ref.js?v=20261109a"></script>
 </body>
 </html>

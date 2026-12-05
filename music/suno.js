@@ -1210,7 +1210,7 @@ function fromSong() {
   const secs = res.partial ? [] : (last.delivery ?? Analyzer.songStructure(res));
   const others = (sb.custom['8'] ?? []).filter((x) => x.auto !== 'structure');
   const structEn = secs.length ? `song structure: ${secs.map((x) => x.name.replace(/\s*\d+$/, '').toLowerCase()).join(', ')}` : '';
-  sb.custom = { ...sb.custom, 8: structEn ? [...others, { en: structEn, ko: `곡 분석 가사 구조: ${secs.map((x) => x.name).join(' → ')}`, auto: 'structure', secs: secs.map((x) => ({ name: x.name, bars: x.bars, ...(x.en ? { ko: x.ko, en: x.en } : {}) })) }] : others };
+  sb.custom = { ...sb.custom, 8: structEn ? [...others, { en: structEn, ko: `곡 분석 가사 구조: ${secs.map((x) => x.name).join(' → ')}`, auto: 'structure', file: last.file?.name ?? '', secs: secs.map((x) => ({ name: x.name, bars: x.bars, ...(x.en ? { ko: x.ko, en: x.en } : {}) })) }] : others };
   if (!sb.custom['8'].length) delete sb.custom['8'];
   attachOrigLyrics(false);
   // 구간별 노래 흐름(분석해 두었을 때)을 10번 보컬에 한 줄로 넣는다: 벌스·프리코러스·후렴·브리지마다 첫 설명만(스타일 1,000자를 아끼려고)
@@ -1248,10 +1248,13 @@ function attachOrigLyrics(save = true) {
   const it = (sb.custom?.['8'] ?? []).find((x) => x.auto === 'structure' && x.secs?.length);
   if (!it || typeof origLyricSecs !== 'function' || !last?.res) return;
   const cur = last.res.partial ? [] : (last.delivery ?? Analyzer.songStructure(last.res));
-  if (cur.length !== it.secs.length || cur.some((s, i) => s.name !== it.secs[i].name)) return;
+  // 지금 분석한 곡의 구조일 때만(예전 항목은 파일 이름이 없어 구간 이름으로 확인)
+  if (it.file != null ? it.file !== (last.file?.name ?? '') : (cur.length !== it.secs.length || cur.some((s, i) => s.name !== it.secs[i].name))) return;
+  // 원곡 가사가 있으면 그 태그대로의 구조, 없으면 곡 분석 구조로 되돌린다
   const orig = origLyricSecs();
-  it.secs = it.secs.map(({ lines, syl, text, ...s }, i) => (orig?.[i] ? { ...s, ...orig[i] } : s));
-  it.ko = it.ko.replace(/ · 원곡 가사 형태$/, '') + (orig ? ' · 원곡 가사 형태' : '');
+  it.secs = orig ?? cur.map((x) => ({ name: x.name, bars: x.bars, ...(x.en ? { ko: x.ko, en: x.en } : {}) }));
+  it.en = `song structure: ${it.secs.map((x) => x.name.replace(/\s*(\d+|[A-Z])$/, '').toLowerCase()).join(', ')}`;
+  it.ko = `곡 분석 가사 구조: ${it.secs.map((x) => x.name).join(' → ')}${orig ? ' · 원곡 가사 형태' : ''}`;
   if (!save) return;
   saveSb();
   renderSb();

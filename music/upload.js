@@ -108,7 +108,7 @@ function structHtml(res) {
   if (res.partial) return '<span class="muted">곡 일부를 녹음해서 판단하지 않았습니다</span>';
   const secs = Analyzer.songStructure(res);
   if (!secs.length) return '<span class="muted">구간을 나눌 만큼 뚜렷한 변화를 찾지 못했습니다</span>';
-  return `<div class="ly-struct">${secs.map((s, i) => `${i ? '<span class="arr">→</span>' : ''}<span class="sec${/Chorus/.test(s.name) && !/Pre/.test(s.name) ? ' chorus' : ''}${/Intro|Outro|Interlude/.test(s.name) ? ' inst' : ''}" title="${s.name} · ${fmtT(s.start)}–${fmtT(s.end)} · ${s.bars}마디">${structShort(s.name)}</span>`).join('')}</div>`;
+  return `<div class="ly-struct" id="r-struct">${secs.map((s, i) => `${i ? '<span class="arr">→</span>' : ''}<span class="sec${/Chorus/.test(s.name) && !/Pre/.test(s.name) ? ' chorus' : ''}${/Intro|Outro|Interlude/.test(s.name) ? ' inst' : ''}" title="${s.name} · ${fmtT(s.start)}–${fmtT(s.end)} · ${s.bars}마디">${structShort(s.name)}</span>`).join('')}</div>`;
 }
 
 function renderResult() {
@@ -184,6 +184,7 @@ function renderResult() {
   renderDelivery();
   const lb = $('#r-lyr-btn');
   if (lb) lb.onclick = openLyrDialog;
+  renderStructFromLyrics(); // 원곡 가사를 넣어 두었으면 가사 구조도 그 기준으로
 }
 
 /* ---------------- 가사 구조별 가사 (팝업) ----------------
@@ -200,41 +201,58 @@ const sylCount = (l) => (l.match(/[\uAC00-\uD7A3]/g) ?? []).length
   + (l.match(/[A-Za-z]+/g) ?? []).reduce((n, w) => n + Math.max(1, (w.toLowerCase().replace(/e$/, '').match(/[aeiouy]+/g) ?? []).length), 0);
 
 // 구조별 가사 글 → [{ name, lines }] ([Instrumental]·[End]는 건너뛴다)
+// 구조별 가사 글 → [{ name, bars, lines }] — 태그 순서 그대로(가사 없는 태그는 연주 구간). [Instrumental]·[End]는 지시라 건너뛴다
 function parseLyrOut(text) {
   const out = [];
   let cur = null;
   text.split(/\r?\n/).forEach((raw) => {
     const l = raw.trim();
-    const m = l.match(/^\[([^\]–:]+?)(?:\s*–\s*\d+\s*Bars)?(?::[^\]]*)?\]$/);
+    const m = l.match(/^\[([^\]–:]+?)(?:\s*[–-]\s*(\d+)\s*Bars?)?(?:\s*:[^\]]*)?\]$/i);
     if (m) {
-      if (/^(Instrumental|End)$/i.test(m[1].trim())) return;
-      // 인트로·간주·아웃트로 태그는 가사 구간이 아니다(아래 줄은 버린다)
-      if (LYR_INST.test(m[1].trim())) { cur = null; return; }
-      cur = { name: m[1].trim(), lines: [] };
+      const name = m[1].trim();
+      if (/^(Instrumental|End)$/i.test(name)) { if (/^End$/i.test(name)) cur = null; return; }
+      cur = { name, bars: m[2] ? +m[2] : 0, lines: [] };
       out.push(cur);
     } else if (l && cur) cur.lines.push(l);
   });
   return out;
 }
 
-// 곡 분석 구간 순서에 맞춘 원곡 가사 정보(줄 수·줄별 음절 수·글). 원곡 가사를 넣지 않았으면 null
+// 원곡 가사로 정한 가사 구조: 구조별 가사 글의 태그 순서·이름·마디 그대로, 가사 구간엔 줄 수·줄별 음절 수·글을 붙인다.
+// 곡 분석과 구간 수·이름이 달라도(예: 후렴이 두 종류) 원곡 가사 태그를 따른다. 원곡 가사를 넣지 않았으면 null
 function origLyricSecs() {
   if (!last?.res || last.res.partial) return null;
   const text = lsGet(lyrOutKey());
   if (!text.trim()) return null;
   const parsed = parseLyrOut(text);
   if (!parsed.some((p) => p.lines.length)) return null;
-  let pi = 0;
-  return lyrSections().map((s) => {
-    if (LYR_INST.test(s.name)) return null;
-    const p = parsed[pi++];
-    return p?.lines.length ? { lines: p.lines.length, syl: p.lines.map(sylCount), text: p.lines.join('\n') } : null;
+  const analysis = lyrSections();
+  const bpl = last.res.bpm < 90 ? 1 : 2;
+  return parsed.map((p) => {
+    const a = analysis.find((s) => s.name === p.name); // 같은 이름이면 노래 흐름 설명을 이어받는다
+    // 마디 수: 태그에 적힌 값 → 없으면 가사 줄 수로(한 줄 = 느린 곡 1마디·그 밖 2마디) → 연주 구간은 곡 분석 값
+    return { name: p.name, bars: p.bars || (p.lines.length ? p.lines.length * bpl : a?.bars || 4), ...(a?.en ? { ko: a.ko, en: a.en } : {}),
+      ...(p.lines.length ? { lines: p.lines.length, syl: p.lines.map(sylCount), text: p.lines.join('\n') } : {}) };
   });
 }
 
 // 팝업에서 가사가 바뀌면 Style Builder 8번 곡 분석 구조(있을 때)에 바로 반영해 가사 생성이 같은 형태를 따르게 한다
 function syncOrigLyrics() {
   if (typeof attachOrigLyrics === 'function') attachOrigLyrics();
+  renderStructFromLyrics();
+}
+
+// 곡 구조의 '가사 구조'와 팝업 위쪽 구조: 원곡 가사(구조별 가사)를 넣었으면 그 구조, 없으면 곡 분석 구조
+function renderStructFromLyrics() {
+  const orig = origLyricSecs();
+  const secs = orig ?? lyrSections();
+  const box = $('#r-struct');
+  if (box) {
+    box.innerHTML = secs.map((s, i) => `${i ? '<span class="arr">→</span>' : ''}<span class="sec${/Chorus/.test(s.name) && !/Pre/.test(s.name) ? ' chorus' : ''}${(orig ? !s.lines : LYR_INST.test(s.name)) ? ' inst' : ''}" title="${esc(s.name)} · ${s.bars}마디${s.lines ? ` · ${s.lines}줄` : ''}${!orig && s.start != null ? ` · ${fmtT(s.start)}–${fmtT(s.end)}` : ''}">${esc(structShort(s.name))}</span>`).join('')
+      + (orig ? ' <small class="muted">(원곡 가사 기준)</small>' : '');
+  }
+  const head = $('#lyr-struct');
+  if (head) head.textContent = secs.map((s) => `${s.name} ${s.bars}마디`).join(' → ') + (orig ? ' (원곡 가사 기준)' : '');
 }
 
 // 붙여넣은 가사 → 노래 구간별 줄 묶음. 문단 수가 노래 구간 수와 같으면 문단 그대로, 다르면 마디 수 비율로 줄을 나눈다
@@ -327,6 +345,31 @@ function lyrSections() {
 function renderLyrOut() {
   const secs = lyrSections();
   const raw = $('#lyr-src').value;
+  // 원곡 가사에 [Verse 1] 같은 태그가 있으면 그 태그를 가사 구조로 쓴다(곡 분석과 구간 수가 달라도). 연주 구간 태그가 없으면 곡 분석의 앞뒤 연주 구간을 붙인다
+  const tagged = parseLyrOut(raw.split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join('\n'));
+  if (tagged.some((t) => t.lines.length)) {
+    const bpl = last.res.bpm < 90 ? 1 : 2;
+    const vi = secs.map((s) => !LYR_INST.test(s.name));
+    const lead = tagged[0].lines.length ? secs.slice(0, Math.max(0, vi.indexOf(true))) : [];
+    const trail = tagged.at(-1).lines.length && vi.lastIndexOf(true) >= 0 ? secs.slice(vi.lastIndexOf(true) + 1) : [];
+    const out = [];
+    const put = (name, bars, lines, en) => {
+      out.push(`[${name} – ${bars} Bars${en ? `: ${en}` : ''}]`, ...(lines.length ? lines : ['[Instrumental]']), '');
+    };
+    lead.forEach((s) => put(s.name, s.bars, [], s.en));
+    tagged.forEach((t) => {
+      const a = secs.find((s) => s.name === t.name);
+      put(t.name, t.bars || (t.lines.length ? Math.max(1, t.lines.length * bpl) : a?.bars || 4), t.lines, a?.en);
+    });
+    trail.forEach((s) => put(s.name, s.bars, [], s.en));
+    out.push('[End]');
+    $('#lyr-out').value = out.join('\n');
+    lsSet(lyrOutKey(), $('#lyr-out').value);
+    const n = tagged.filter((t) => t.lines.length).length;
+    const na = secs.filter((s) => !LYR_INST.test(s.name)).length;
+    $('#lyr-how').textContent = `원곡 가사의 태그대로 가사 구조를 정했어요(가사 구간 ${n}개${n !== na ? ` · 곡 분석은 ${na}개` : ''}). 마디 수는 가사 한 줄 = ${bpl}마디로 계산했어요.`;
+    return;
+  }
   const { groups, how } = splitLyrics(raw, secs, last.res.bpm);
   let vi = 0;
   const out = [];
@@ -398,14 +441,17 @@ function openLyrDialog() {
   $('#lyr-q').value = lyrQuery();
   $('#lyr-pick').hidden = true;
   lyrStatus('');
-  $('#lyr-struct').textContent = lyrSections().map((s) => `${s.name} ${s.bars}마디`).join(' → ');
-  renderLyrOut();
-  // 오른쪽을 직접 고쳐 두었으면 그 글을 보여 준다
-  const edited = lsGet(lyrOutKey());
-  if (edited.trim()) $('#lyr-out').value = edited;
+  renderStructFromLyrics();
+  // 저장된 구조별 가사(직접 붙여넣거나 고친 것 포함)가 있으면 그대로 보여 준다.
+  // 왼쪽 원곡 가사로 다시 만들면 직접 고친 내용을 덮어쓰므로, 다시 만드는 건 왼쪽을 고칠 때만
+  const saved = lsGet(lyrOutKey());
+  if (saved.trim()) {
+    $('#lyr-out').value = saved;
+    $('#lyr-how').textContent = '저장된 구조별 가사예요. 오른쪽을 고치면 바로 반영되고, 왼쪽 원곡 가사를 고치면 다시 나눠요.';
+  } else renderLyrOut();
   dlg.showModal();
-  // 넣어 둔 가사가 없으면 멜론에서 자동으로 찾는다
-  if (!$('#lyr-src').value.trim() && $('#lyr-q').value) $('#lyr-melon').click();
+  // 넣어 둔 가사가 없으면(왼쪽·오른쪽 모두) 멜론에서 자동으로 찾는다
+  if (!$('#lyr-src').value.trim() && !saved.trim() && $('#lyr-q').value) $('#lyr-melon').click();
 }
 
 $('#lyr-src').oninput = () => {

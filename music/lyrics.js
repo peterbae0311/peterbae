@@ -31,6 +31,16 @@ if (lyState.themeKo == null) {
   lyState.theme = lines.filter((l) => !/[\uAC00-\uD7A3]/.test(l)).join('\n');
 }
 lyState.styleKo ??= '';
+// 참고 가사(기본 켬) · 표현 스타일(최대 2개, 기본 담백한 대화체) · 화자 · 핵심 메시지
+lyState.refOn ??= true;
+if (!Array.isArray(lyState.expr)) lyState.expr = ['plain'];
+lyState.speaker ??= 'auto';
+// 품질 검증 항목(기본 8개, 더하고 뺄 수 있음)
+const CHECKS_DEFAULT = ['진부하거나 상투적인 표현이 포함되어 있는가?', '제목과 핵심 메시지가 일치하는가?', '화자의 시점과 등장인물의 관계가 일관되는가?',
+  '구간별 감정 전개가 자연스러운가?', '후렴이 간결하고 기억하기 쉬운가?', '문장의 길이와 음절 수가 가창에 적합한가?',
+  '의미 없이 반복되는 표현이 있는가?', '사용자가 지정한 금지 표현이 포함되어 있는가?'];
+if (!Array.isArray(lyState.checks)) lyState.checks = CHECKS_DEFAULT.slice();
+lyState.message ??= '';
 // 가사 언어 기본값은 한국어. 직접 고른 적이 없으면(예전 저장값의 기본 'en' 포함) 한국어로
 if (!lyState.singSet) lyState.sing = 'ko';
 const isManual = () => lyState.mode === 'manual';
@@ -47,9 +57,20 @@ const BANNED_DEFAULT = [
   'till the end of time', 'dance the night away', 'evermore', 'thee', 'thou', 'yonder', 'sorrow', 'heavenly',
   'bass drop', 'synth', 'playlist', 'remix',
 ];
+// 한국어 가사용: 옛 발라드식 상투어
+const BANNED_KO = ['그대여', '영원히 함께', '운명처럼', '눈물이 흘러', '내 맘속에', '별처럼 빛나', '가슴이 아파', '하늘을 날아', '심장이 뛰어', '꿈같은 사랑'];
+BANNED_DEFAULT.push(...BANNED_KO);
 let banned = BANNED_DEFAULT.slice();
 try { const v = JSON.parse(localStorage.getItem(BANNED_KEY) || 'null'); if (Array.isArray(v)) banned = v.filter((x) => typeof x === 'string' && x.trim()); } catch {}
 const saveBanned = () => { try { localStorage.setItem(BANNED_KEY, JSON.stringify(banned)); } catch {} };
+// 한글 기본값이 생기기 전에 저장한 목록에는 한 번만 더해 준다
+try {
+  if (!localStorage.getItem('music.lyrics.bannedKo')) {
+    BANNED_KO.forEach((b) => { if (!banned.includes(b)) banned.push(b); });
+    saveBanned();
+    localStorage.setItem('music.lyrics.bannedKo', '1');
+  }
+} catch {}
 const escRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // 단어 경계로 찾는다(예: 'thou'가 'thought'에 걸리지 않게). 대소문자·곧은/굽은 따옴표는 구분하지 않는다
 const bannedRe = () => (banned.length
@@ -108,15 +129,20 @@ function analyzedPlan() {
   if (!it) return null;
   // 원곡 가사(곡 분석 › 가사 팝업)가 붙어 있으면: 그 줄 수·음절 수를 쓰고, 반복 구간이라도 원곡 가사가 다르면 따로 쓴다
   const seen = new Map(); // key → 원곡 가사 글
+  const byText = new Map(); // 원곡 가사 글 → key (글이 같으면 이름이 달라도 같은 가사)
+  const hasText = it.secs.some((s) => s.text != null);
   return it.secs.map((s) => {
-    let key = /^(Intro|Interlude|Instrumental|Post-Chorus)/i.test(s.name) ? null
-      : /Chorus$/i.test(s.name) && !/Pre/i.test(s.name) ? 'Chorus'
-      : /Pre-?Chorus/i.test(s.name) ? 'Pre-Chorus' : s.name;
-    if (key && s.text != null) {
+    // 원곡 가사가 붙어 있으면 가사 없는 구간이 연주 구간, 없으면 이름으로(인트로·간주는 연주)
+    const norm = /Chorus$/i.test(s.name) && !/Pre/i.test(s.name) ? 'Chorus' : /Pre-?Chorus/i.test(s.name) ? 'Pre-Chorus' : s.name;
+    let key = hasText ? (s.text == null ? null : norm) : /^(Intro|Interlude|Instrumental|Post-Chorus)/i.test(s.name) ? null : norm;
+    if (key && s.text != null && byText.has(s.text)) key = byText.get(s.text);
+    else if (key && s.text != null) {
+      byText.set(s.text, key);
       if (seen.has(key) && seen.get(key) !== s.text) {
         let k = s.name, n = 2;
         while (seen.has(k)) k = `${s.name} ${n++}`;
         key = k;
+        byText.set(s.text, key);
       }
       if (!seen.has(key)) seen.set(key, s.text);
     }
@@ -125,7 +151,74 @@ function analyzedPlan() {
   });
 }
 // 가사 구성: 곡 분석 구조가 있으면 그것, 없으면 곡 길이·BPM으로 정한 기본 구성
-const lyricsPlan = (bpm) => analyzedPlan() ?? planSong(lenSec(), bpm);
+const basePlan = (bpm) => analyzedPlan() ?? planSong(lenSec(), bpm);
+// 직접 고친 구조(구간 추가·삭제·순서): 바탕 구조(곡 분석 또는 곡 길이·BPM)가 그대로일 때만 쓴다. 바탕이 바뀌면 자동 구조로 돌아간다
+const planSig = (p) => p.map((s) => `${s.name}:${s.bars}`).join('|');
+const lyricsPlan = (bpm) => {
+  const base = basePlan(bpm);
+  const e = lyState.planEdit;
+  return e && e.src === planSig(base) ? e.plan.map((s) => ({ ...s })) : base;
+};
+const planEdited = (bpm) => !!lyState.planEdit && lyState.planEdit.src === planSig(basePlan(bpm));
+const curBpm = () => Math.max(60, Math.min(180, Math.round(+ly.bpm.value) || 120));
+function editPlan(fn) {
+  const bpm = curBpm();
+  const plan = lyricsPlan(bpm);
+  if (fn(plan) === false) return;
+  lyState.planEdit = { src: planSig(basePlan(bpm)), plan };
+  saveLy();
+  renderPlan();
+}
+const SEC_TYPES = [['Intro', 4], ['Verse', 8], ['Pre-Chorus', 4], ['Chorus', 8], ['Post-Chorus', 4], ['Bridge', 8], ['Interlude', 4], ['Final Chorus', 8], ['Outro', 4]];
+// 새 구간: 후렴·프리코러스는 앞의 같은 구간과 같은 가사(원곡 형태가 있으면 그 줄 수·음절도), 벌스는 다음 번호, 인트로·간주는 연주
+function newSection(type, bars, plan) {
+  if (type === 'Verse') { let n = 1; while (plan.some((s) => s.name === `Verse ${n}`)) n++; return { name: `Verse ${n}`, bars, key: `Verse ${n}` }; }
+  const key = /^(Intro|Interlude)$/.test(type) ? null : /^(Chorus|Final Chorus)$/.test(type) ? 'Chorus' : type;
+  const twin = key && plan.find((s) => s.key === key && s.lines);
+  return { name: type, bars, key, ...(twin ? { lines: twin.lines, syl: twin.syl } : {}) };
+}
+// 가사 구조 칩: × 빼기 · 끌어서 순서 바꾸기 · [+ 구간] 끝에 추가 · [되돌리기]
+function renderPlanEditor(el, plan, label, edited) {
+  const parts = [Object.assign(document.createElement('b'), { textContent: edited ? `${label} · 수정함` : label })];
+  plan.forEach((s, i) => {
+    if (i) parts.push(Object.assign(document.createElement('span'), { className: 'arr', textContent: '→' }));
+    const c = Object.assign(document.createElement('span'), { className: 'sec edit', draggable: true,
+      title: `${s.name} · ${s.bars}마디${s.lines ? ` · ${s.lines}줄` : ''}${s.ko ? ` · ${s.ko}` : ''} — 끌어서 순서를 바꿀 수 있어요` });
+    c.append(structShort(s.name), Object.assign(document.createElement('sub'), { textContent: s.bars }));
+    if (/chorus|hook/i.test(s.name) && !/pre/i.test(s.name)) c.classList.add('chorus');
+    if (!s.key) c.classList.add('inst');
+    const del = Object.assign(document.createElement('button'), { type: 'button', className: 'sec-del', textContent: '×', title: `${s.name} 빼기` });
+    del.onclick = () => editPlan((p) => {
+      p.splice(i, 1);
+      if (!p.some((x) => x.key)) { flash('가사가 들어가는 구간이 하나는 있어야 해요.', 'warn'); return false; }
+    });
+    c.append(del);
+    c.ondragstart = (e) => { e.dataTransfer.setData('text/plain', String(i)); e.dataTransfer.effectAllowed = 'move'; };
+    c.ondragover = (e) => { e.preventDefault(); c.classList.add('drag-over'); };
+    c.ondragleave = () => c.classList.remove('drag-over');
+    c.ondrop = (e) => {
+      e.preventDefault();
+      const from = +e.dataTransfer.getData('text/plain');
+      if (Number.isNaN(from) || from === i) return;
+      editPlan((p) => { const [m] = p.splice(from, 1); p.splice(i, 0, m); });
+    };
+    parts.push(c);
+  });
+  const add = Object.assign(document.createElement('select'), { className: 'ly-sec-add', title: '구간을 끝에 더합니다(끌어서 위치를 옮길 수 있어요)' });
+  add.setAttribute('aria-label', '구간 추가');
+  add.append(new Option('+ 구간', ''), ...SEC_TYPES.map(([t, b]) => new Option(`${t} (${b}마디)`, t)));
+  add.onchange = () => {
+    const t = SEC_TYPES.find(([x]) => x === add.value);
+    if (t) editPlan((p) => { p.push(newSection(t[0], t[1], p)); });
+  };
+  parts.push(add);
+  if (edited) {
+    const rs = Object.assign(document.createElement('button'), { type: 'button', className: 'ghost ly-sec-reset', textContent: '되돌리기', title: '직접 고친 구조를 버리고 자동 구조로 돌아갑니다' });
+    rs.onclick = () => { lyState.planEdit = null; saveLy(); renderPlan(); };
+    parts.push(rs);
+  }
+  el.replaceChildren(...parts);
+}
 
 // 가사 한 줄을 부르는 마디 수: 느린 곡(90 BPM 미만)은 1마디가 길어(71 BPM이면 3.4초) 1마디에 한 줄, 그 밖은 2마디에 한 줄
 const barsPerLine = (bpm) => (bpm < 90 ? 1 : 2);
@@ -225,8 +318,8 @@ function renderPlan() {
   const bars = totalBars(plan);
   ly.plan.textContent = `${bars}마디 · 예상 ${fmtLen(bars * 240 / bpm)} (${fromSong ? '곡 분석 구조 기준 — 곡 길이는 쓰지 않아요 · '
     : ly.len.value ? '' : `곡 길이 기본 ${fmtLen(LEN_DEFAULT)} 기준 · `}Suno는 ±15초 정도 달라질 수 있어요)`;
-  renderStruct($('#ly-plan-struct'), plan.map((s) => ({ name: s.name, bars: s.bars, inst: !s.key, ko: s.ko })),
-    fromSong ? (plan.some((s) => s.lines) ? '가사 구조 (곡 분석 · 원곡 가사 형태)' : '가사 구조 (곡 분석)') : '가사 구조');
+  renderPlanEditor($('#ly-plan-struct'), plan,
+    fromSong ? (plan.some((s) => s.lines) ? '가사 구조 (곡 분석 · 원곡 가사 형태)' : '가사 구조 (곡 분석)') : '가사 구조', planEdited(bpm));
   ly.len.disabled = fromSong;
   // 곡 분석 구조(Style Builder 8번) 끄기·다시 쓰기: 끄면 곡 길이로 구조를 정한다
   const it = (typeof sb !== 'undefined' ? sb.custom?.['8'] ?? [] : []).find((x) => x.auto === 'structure' && x.secs?.length);
@@ -240,6 +333,7 @@ function renderPlan() {
       it.off = !it.off;
       commit(); // Style Builder 저장·표시(8번 칩)·곡 흐름까지
       renderPlan();
+      renderLyForm(); // 참고 가사도 곡 분석 구조를 따른다
       flash(it.off ? '곡 분석 구조를 껐습니다. 이제 곡 길이를 고를 수 있어요.' : '곡 분석 구조를 다시 씁니다. 곡 길이는 쓰지 않아요.', 'ok');
     };
   }
@@ -271,6 +365,13 @@ async function generateLyrics() {
     ending: plannedEnding(),
     banned: banned.slice(0, 80),
     sing: lyState.sing,
+    // 참고 가사(형식만) · 표현 스타일 · 화자 · 핵심 메시지
+    ref: lyState.refOn ? refText().slice(0, 2500) : '',
+    expr: exprPicked().map((x) => x.en),
+    speaker: speakerOf()?.en ?? '',
+    message: lyState.message.trim(),
+    checks: lyState.checks.slice(0, 20),
+    sylRange: refSylRange(),
   };
   ly.gen.disabled = true;
   const t0 = performance.now();
@@ -426,28 +527,230 @@ function renderLyrics() {
   checkBanned();
 }
 
-// 지금 보이는 영어 가사(AI 결과 또는 직접 입력)에서 금지 표현이 들어간 줄을 찾아 보여 준다
-function checkBanned() {
+/* ---------------- 품질 검증 ----------------
+ * 앱이 정확히 셀 수 있는 것: 줄 수·음절 수(원곡 형태), 금지 표현, 의미 없는 반복, 원곡 가사와 겹치는 구절.
+ * 진부함·제목과 메시지·시점·감정 전개·후렴은 AI가 생성하며 스스로 점검한다(지시문·Claude 요청의 점검표) */
+const hangulN = (s) => (s.match(/[\uAC00-\uD7A3]/g) ?? []).length;
+const enSyl = (s) => (s.match(/[A-Za-z']+/g) ?? []).reduce((n, w) => n + Math.max(1, (w.toLowerCase().replace(/e$/, '').match(/[aeiouy]+/g) ?? []).length), 0);
+const TAG_LINE = /^\s*\[[^\]]+\]\s*$/;
+// 가사 글 → [{ name, lines }] (지시 태그 [Instrumental]·[End] 등은 건너뛴다)
+function sectionsFromText(text) {
+  const out = [];
+  let cur = null;
+  for (const raw of text.split('\n')) {
+    const l = raw.trim();
+    const m = l.match(/^\[([^\]:–]+?)(?:\s*[–-]\s*\d+\s*Bars?)?(?:\s*:[^\]]*)?\]$/i);
+    if (m) {
+      const name = m[1].trim();
+      cur = /^(End|Instrumental|Fade|Strong final|Final hit)/i.test(name) ? null : { name, lines: [] };
+      if (cur) out.push(cur);
+    } else if (l && cur) cur.lines.push(l);
+  }
+  return out;
+}
+const normSec = (n) => n.toLowerCase().replace(/[^a-z]/g, '').replace(/^(final|last)/, '');
+function checkBanned() { // 예전 이름 그대로(여러 곳에서 부른다)
   const box = $('#ly-banned-hits');
-  const text = isManual() ? ly.mEn.value : (curVer() ? ly.aiEn.value : '');
+  const manual = isManual();
+  const v = curVer();
+  const sing = manual ? (lyState.sing === 'ko' ? 'ko' : 'en') : verSing(v);
+  const text = manual ? lyState.manual[sing] : v ? (sing === 'ko' ? ly.aiKo.value : ly.aiEn.value) : '';
+  if (!text.trim()) { box.hidden = true; box.innerHTML = ''; return; }
+  const secs = sectionsFromText(text);
+  const items = [];
+  // 1) 줄 수·음절 수: 원곡 형태(구간별 줄 수·줄별 음절 수)가 있는 계획과 이름 순서대로 맞춰 본다
+  const plan = manual ? lyricsPlan(Math.max(60, Math.min(180, +ly.bpm.value || 120))) : v.plan;
+  const vocal = plan.filter((s) => s.key && s.lines);
+  if (vocal.length) {
+    const count = sing === 'ko' ? hangulN : enSyl;
+    const tol = sing === 'ko' ? 2 : 3;
+    const bad = [];
+    let lineDiff = 0, total = 0, ti = 0;
+    vocal.forEach((p) => {
+      let j = ti;
+      while (j < secs.length && normSec(secs[j].name) !== normSec(p.name)) j++;
+      const s = secs[j];
+      if (!s) { bad.push(`[${esc(p.name)}] 구간이 없어요`); return; }
+      ti = j + 1;
+      if (s.lines.length !== p.lines) { lineDiff++; bad.push(`[${esc(p.name)}] 줄 수 원곡 ${p.lines} → ${s.lines.length}`); }
+      s.lines.forEach((l, i) => {
+        const want = p.syl?.[i];
+        if (!want) return;
+        total++;
+        const got = count(l);
+        if (Math.abs(got - want) > tol) bad.push(`[${esc(p.name)}] ${i + 1}줄 음절 원곡 ${want} → ${got} · ${esc(l)}`);
+      });
+    });
+    const off = bad.filter((b) => b.includes('음절')).length;
+    items.push(bad.length
+      ? `<li class="warn">원곡 형태와 다른 곳 ${bad.length}개 <small>(음절 ±${tol} 넘음 ${off}/${total}줄${lineDiff ? ` · 줄 수 다른 구간 ${lineDiff}개` : ''})</small><ul>${bad.slice(0, 12).map((b) => `<li>${b}</li>`).join('')}${bad.length > 12 ? `<li>… 외 ${bad.length - 12}개</li>` : ''}</ul></li>`
+      : `<li>줄 수·음절 수가 원곡 형태와 맞아요 <small>(${total}줄, ±${tol} 이내)</small></li>`);
+  }
+  // 2) 금지 표현
   const re = bannedRe();
   const hits = [];
-  if (re && text) {
-    let sec = '';
-    text.split('\n').forEach((line) => {
-      const tag = line.match(/^\s*\[([^\]]+)\]\s*$/);
-      if (tag) { sec = tag[1].replace(/\s*[–-]\s*\d+\s*Bars?$/i, ''); return; }
-      re.lastIndex = 0;
-      if (!re.test(line)) return;
-      re.lastIndex = 0;
-      const key = `${sec}|${line.trim()}`;
-      if (!hits.some((h) => h.key === key)) hits.push({ key, sec, html: esc(line.trim()).replace(re, (m) => `<mark>${m}</mark>`) });
+  if (re) secs.forEach((s) => s.lines.forEach((l) => {
+    re.lastIndex = 0;
+    if (!re.test(l)) return;
+    re.lastIndex = 0;
+    const html = `[${esc(s.name)}] ${esc(l).replace(re, (m) => `<mark>${m}</mark>`)}`;
+    if (!hits.includes(html)) hits.push(html);
+  }));
+  items.push(hits.length ? `<li class="warn">금지 표현이 들어간 줄 ${hits.length}개<ul>${hits.map((x) => `<li>${x}</li>`).join('')}</ul></li>` : '<li>금지 표현 없음</li>');
+  // 3) 의미 없는 반복: 후렴이 아닌 구간에서 같은 줄이 되풀이되거나, 바로 앞 줄과 똑같은 줄
+  const rep = [];
+  secs.forEach((s) => {
+    const chorus = /chorus|hook/i.test(s.name) && !/pre/i.test(s.name);
+    s.lines.forEach((l, i) => {
+      const k = l.replace(/[\s.,!?~…'"]/g, '');
+      if (i && k === s.lines[i - 1].replace(/[\s.,!?~…'"]/g, '')) rep.push(`[${esc(s.name)}] ${esc(l)} <small>(바로 앞 줄과 같음)</small>`);
+      else if (!chorus && s.lines.indexOf(l) !== i) rep.push(`[${esc(s.name)}] ${esc(l)}`);
     });
+  });
+  items.push(rep.length ? `<li class="warn">반복되는 줄 ${rep.length}개<ul>${rep.map((x) => `<li>${x}</li>`).join('')}</ul></li>` : '<li>의미 없는 반복 없음</li>');
+  // 4) 원곡(참고 가사)과 겹치는 구절: 공백을 뺀 한글 6글자(영어는 세 단어)가 같으면 표시
+  const ref = refSections().flatMap((s) => s.lines);
+  if (ref.length) {
+    const grams = (l) => {
+      if (sing === 'ko') { const t = l.replace(/[^\uAC00-\uD7A3]/g, ''); return Array.from({ length: Math.max(0, t.length - 5) }, (_, i) => t.slice(i, i + 6)); }
+      const w = l.toLowerCase().match(/[a-z']+/g) ?? [];
+      return Array.from({ length: Math.max(0, w.length - 2) }, (_, i) => w.slice(i, i + 3).join(' '));
+    };
+    const refSet = new Set(ref.flatMap(grams));
+    const dup = [];
+    secs.forEach((s) => s.lines.forEach((l) => { const g = grams(l).find((x) => refSet.has(x)); if (g) dup.push(`[${esc(s.name)}] ${esc(l)} <small>(원곡과 같은 구절: ${esc(g)})</small>`); }));
+    items.push(dup.length ? `<li class="warn">원곡 가사와 겹치는 줄 ${dup.length}개 — 바꿔 쓰는 게 좋아요<ul>${[...new Set(dup)].map((x) => `<li>${x}</li>`).join('')}</ul></li>` : '<li>원곡 가사와 겹치는 구절 없음</li>');
   }
-  box.hidden = !hits.length;
-  box.innerHTML = hits.length
-    ? `<b>금지 표현이 들어간 줄 ${hits.length}개</b> — 고치거나 다시 생성해 보세요.<ul>${hits.map((h) => `<li>${h.sec ? `[${esc(h.sec)}] ` : ''}${h.html}</li>`).join('')}</ul>`
-    : '';
+  box.hidden = false;
+  box.innerHTML = `<p class="ly-q-h"><b>품질 검증</b> <small class="muted">진부함·제목과 메시지·시점·감정 전개·후렴은 AI가 생성할 때 스스로 점검해요</small></p><ul class="ly-q">${items.join('')}</ul>`;
+}
+
+/* ---------------- 참고 가사 · 표현 스타일 · 화자 ---------------- */
+const EXPR = [
+  { id: 'plain', ko: '담백한 대화체', desc: '말하듯 자연스럽고 꾸밈 없는 일상어', en: 'plain and conversational: everyday spoken words with no ornament' },
+  { id: 'sensory', ko: '감각적·서정적', desc: '빛·소리·온도 같은 감각 묘사로 감정을 그림', en: 'sensory and lyrical: paint feelings with light, sound, touch and temperature' },
+  { id: 'poetic', ko: '시적·함축적', desc: '비유와 여백으로, 말하지 않고 암시', en: 'poetic and implicit: metaphor, understatement and space; suggest rather than state' },
+  { id: 'direct', ko: '직설적·솔직한', desc: '감정을 돌려 말하지 않고 바로 고백', en: 'direct and honest: say the feeling plainly, like a confession' },
+  { id: 'rhythmic', ko: '리듬감 있는', desc: '말맛·반복·각운으로 입에 붙게', en: 'rhythmic: punchy word sounds, repetition and end rhymes that roll off the tongue' },
+  { id: 'dreamy', ko: '몽환적·추상적', desc: '꿈결 같은 이미지와 흐릿한 감정', en: 'dreamy and abstract: hazy, surreal images and blurred feelings' },
+];
+const SPEAKERS = [
+  { id: 'auto', ko: '자동', en: '' },
+  { id: 'you-casual', ko: '나 → 너 (반말)', en: 'I speak to "you" (너) in casual speech (반말)' },
+  { id: 'you-polite', ko: '나 → 너 (존댓말)', en: 'I speak to "you" in polite speech (존댓말, -요 endings)' },
+  { id: 'self', ko: '나 → 나 자신', en: 'I talk to myself (self-talk)' },
+  { id: 'we', ko: '우리', en: '"we": the speaker and the listener together' },
+  { id: 'third', ko: '관찰자 (3인칭)', en: 'an observer describing someone else (third person)' },
+];
+const exprPicked = () => EXPR.filter((x) => lyState.expr.includes(x.id));
+const speakerOf = () => SPEAKERS.find((x) => x.id === lyState.speaker && x.id !== 'auto');
+// 참고 가사: 곡 분석 › [가사]에 넣은 원곡 가사(Style Builder 8번 곡 분석 구조에 붙어 있다)
+function refSections() {
+  const it = (typeof sb !== 'undefined' ? sb.custom?.['8'] ?? [] : []).find((x) => x.auto === 'structure' && !x.off && x.secs?.length);
+  return (it?.secs ?? []).filter((s) => s.text).map((s) => ({ name: s.name, lines: s.text.split('\n') }));
+}
+const refText = () => refSections().map((s) => `[${s.name}]\n${s.lines.join('\n')}`).join('\n\n');
+// 참고 가사 줄들의 실제 음절 범위(한글). 참고 가사를 쓰는 한국어 가사일 때만 — 일반 기준(6~12, 최대 16) 대신 쓴다
+function refSylRange() {
+  if (!lyState.refOn || lyState.sing === 'en') return null;
+  const n = refSections().flatMap((s) => s.lines).map(hangulN).filter(Boolean);
+  return n.length ? [Math.min(...n), Math.max(...n)] : null;
+}
+function renderLyForm() {
+  const secs = refSections();
+  const n = secs.reduce((a, s) => a + s.lines.length, 0);
+  $('#ly-ref').checked = lyState.refOn;
+  $('#ly-ref').disabled = !secs.length;
+  $('#ly-ref-info').textContent = secs.length
+    ? `곡 분석에 넣은 원곡 가사 ${secs.length}구간 · ${n}줄 — ${lyState.refOn ? '같은 형식(줄 수·음절·어절 리듬)으로, 단어·표현은 쓰지 않고 새로 써요' : '쓰지 않아요'}`
+    : '곡 분석 › [가사]에 원곡 가사를 넣고 Suno Style Builder [곡 분석 불러오기]를 하면 쓸 수 있어요';
+  $('#ly-ref-view').hidden = !secs.length;
+  $('#ly-ref-text').textContent = refText();
+  $('#ly-expr').replaceChildren(...EXPR.map((x) => {
+    const b = Object.assign(document.createElement('button'), { type: 'button', className: 'sb-chip', title: x.desc });
+    b.append(Object.assign(document.createElement('span'), { className: 'lbl', textContent: x.ko }));
+    b.setAttribute('aria-pressed', String(lyState.expr.includes(x.id)));
+    b.onclick = () => {
+      const on = lyState.expr.includes(x.id);
+      if (on) lyState.expr = lyState.expr.filter((y) => y !== x.id);
+      else if (lyState.expr.length >= 2) return flash('표현 스타일은 최대 2개까지 고를 수 있어요.', 'warn');
+      else lyState.expr.push(x.id);
+      saveLy();
+      renderLyForm();
+    };
+    return b;
+  }));
+  const sp = $('#ly-speaker');
+  if (!sp.options.length) SPEAKERS.forEach((x) => sp.append(new Option(x.ko, x.id)));
+  sp.value = lyState.speaker;
+  $('#ly-message').value = lyState.message;
+}
+
+/* ---------------- Claude 웹 요청 ----------------
+ * 위 항목을 정형화된 한국어 작사 요청으로 만들어 복사하고 Claude 새 대화를 연다.
+ * 받은 Suno 가사를 [직접 입력]에 붙여넣으면 품질 검증(줄 수·음절·금지 표현·반복·원곡 겹침)까지 된다 */
+function claudePrompt() {
+  const bpm = curBpm();
+  const plan = lyricsPlan(bpm);
+  const ko = lyState.sing !== 'en';
+  const bars = totalBars(plan);
+  const ref = lyState.refOn ? refText() : '';
+  const expr = exprPicked();
+  const sp = speakerOf();
+  const theme = [ly.themeKo.value.trim(), ly.theme.value.trim()].filter(Boolean).join('\n');
+  const L = [];
+  L.push('# 작사 요청 (Suno AI용)', '', `당신은 ${ko ? '한국 대중음악' : '영미 팝'} 작사가입니다. 아래 조건에 맞춰 새 노래 가사를 써 주세요.`, '');
+  L.push('## 1. 기본 정보');
+  L.push(`- 가사 언어: ${ko ? '한국어 (Suno가 부를 가사) · 줄마다 영어 뜻도 함께' : '영어 (Suno가 부를 가사) · 줄마다 한글 뜻도 함께'}`);
+  L.push(`- BPM: ${bpm} · 예상 길이 ${fmtLen(bars * 240 / bpm)} · 가사 한 줄 = ${barsPerLine(bpm)}마디(약 ${(barsPerLine(bpm) * 240 / bpm).toFixed(1)}초)`);
+  if (ly.style.value.trim()) L.push(`- 스타일: ${ly.style.value.trim()}`);
+  if (ly.styleKo.value.trim()) L.push(`- 스타일(한글): ${ly.styleKo.value.trim()}`);
+  if (theme) L.push(`- 주제: ${theme.replace(/\n/g, ' / ')}`);
+  if (lyState.message.trim()) L.push(`- 핵심 메시지: ${lyState.message.trim()} (제목과 후렴이 이 메시지를 담을 것)`);
+  if (sp) L.push(`- 화자: ${SPEAKERS.find((x) => x.id === lyState.speaker).ko}`);
+  if (expr.length) L.push(`- 표현 스타일: ${expr.map((x) => `${x.ko}(${x.desc})`).join(', ')}`);
+  L.push('', '## 2. 가사 구조 (반드시 지킬 것)', '아래 순서와 구간별 줄 수를 그대로 지키고, 구간을 더하거나 빼거나 합치지 마세요.');
+  const seen = new Set();
+  plan.forEach((s) => {
+    const tag = `[${s.name} – ${s.bars} Bars${s.en ? `: ${s.en}` : ''}]`;
+    if (!s.key) return L.push(`${tag} 연주 (가사 없음)`);
+    const lines = s.lines ?? sectionLines(s.bars, bpm, s.key);
+    const same = seen.has(s.key) ? ` · ${s.key === s.name ? '앞과' : `${s.key}와`} 같은 가사` : '';
+    seen.add(s.key);
+    L.push(`${tag} ${lines}줄${s.syl ? ` · 줄별 음절 ${s.syl.slice(0, lines).join('/')}` : ''}${same}${s.ko ? ` · 부르는 방식: ${s.ko}` : ''}`);
+  });
+  if (ref) {
+    L.push('', '## 3. 참고 가사 (형식만 참고)', '아래 원곡 가사의 구간별 줄 수, 줄마다의 음절 수, 어절 리듬만 맞춰 주세요.',
+      '원곡의 단어·문장·이미지·후렴 문구는 절대 그대로 쓰거나 비슷하게 바꿔 쓰지 마세요. 내용은 위 주제로 새로 씁니다.', '```', ref, '```');
+  }
+  L.push('', `## ${ref ? 4 : 3}. 작성 규칙`);
+  if (ko) {
+    L.push('- 요즘 사람들이 실제로 말하는 자연스러운 한국어 (번역투·고어체·옛 발라드 상투어 금지)');
+    L.push('- 말투(반말/존댓말)와 화자 시점을 곡 전체에서 통일');
+    const rg = refSylRange();
+    L.push(rg ? `- 한 줄은 원곡처럼 ${rg[0]}~${rg[1]}음절. 음절 수가 지정된 줄은 ±1 안으로` : '- 한 줄은 대부분 6~12음절, 최대 16음절. 음절 수가 지정된 줄은 ±1 안으로');
+  } else {
+    L.push('- Everyday spoken modern English; contractions are fine; no old-pop clichés or archaic words');
+    L.push('- Keep the speaker (I / you / we) and tone consistent through the song');
+    L.push('- Each line about 4-8 words (max 10); where a syllable count is given, stay within ±2');
+  }
+  L.push('- 벌스는 구체적인 장면·행동·사물로 감정을 보여 주고, 후렴은 핵심 메시지를 짧고 분명하게');
+  L.push('- 후렴의 훅 문장은 후렴 안에서 2번 이상 반복');
+  L.push('- 구간이 지날수록 감정이 자연스럽게 깊어지거나 바뀌게 (같은 말만 되풀이하지 않기)');
+  L.push('- 운을 맞추려고 문법이나 의미를 깨뜨리지 않기');
+  L.push('- 악기·장르 이름, 편곡 지시, 마디 수, 곡 제목을 가사 줄에 넣지 않기');
+  if (banned.length) L.push('', `## ${ref ? 5 : 4}. 금지 표현 (비슷한 변형도 금지)`, banned.join(', '));
+  const n0 = (ref ? 5 : 4) + (banned.length ? 1 : 0);
+  L.push('', `## ${n0}. 출력 형식`);
+  L.push(`1) 제목 후보 3개 (${ko ? '한글' : '영어'}, 짧게)`);
+  L.push(`2) Suno 가사 — 코드 블록 하나에, 위 구조의 태그 줄([Verse 1 – 8 Bars] 등)을 그대로 쓰고 그 아래 가사 줄. 반복되는 후렴도 실제 순서대로 모두 적고, 연주 구간은 태그 아래 [Instrumental], 마지막에 [End]`);
+  L.push(`3) 같은 형식의 ${ko ? '영어 뜻' : '한글 뜻'} (별도 코드 블록)`);
+  L.push('4) 아래 품질 검증표');
+  L.push('', `## ${n0 + 1}. 품질 검증 (작성 후 점검해 문제가 있으면 고친 뒤 최종본을 보여 주고, 표로 보고)`);
+  L.push('| 항목 | 결과(○/△/×) | 근거 |', '|---|---|---|');
+  [...lyState.checks, ...(ref ? ['참고 가사의 단어·문장을 그대로 쓰거나 비슷하게 바꾼 곳이 있는가?'] : [])]
+    .forEach((q) => L.push(`| ${q}${/음절/.test(q) ? ' (구간별 줄 수·줄별 음절 수를 위 구조와 비교)' : ''} | | |`));
+  return L.join('\n');
 }
 
 function renderBanned() {
@@ -608,7 +911,6 @@ $('#ly-banned-input').onkeydown = (e) => {
   e.preventDefault();
   const t = e.target.value.trim().replace(/\s+/g, ' ').toLowerCase();
   if (!t) return;
-  if (/[가-힣ㄱ-ㅎㅏ-ㅣ]/.test(t)) return flash('금지 표현은 영어로 적어 주세요(가사는 영어로 만들어집니다).', 'warn');
   if (banned.includes(t)) return flash('이미 있는 표현입니다.', 'warn');
   banned.push(t);
   e.target.value = '';
@@ -657,5 +959,58 @@ document.querySelectorAll('[data-ly-copy]').forEach((b) => {
     if (await copyText(text)) flash(`${name}을(를) 복사했습니다.`, 'ok');
   };
 });
+$('#ly-ref').onchange = (e) => { lyState.refOn = e.target.checked; saveLy(); renderLyForm(); };
+$('#ly-speaker').onchange = (e) => { lyState.speaker = e.target.value; saveLy(); };
+$('#ly-message').oninput = (e) => { lyState.message = e.target.value; saveLy(); };
+// [Claude용 요청 복사]: 팝업에 요청 내용을 보여 주고(고칠 수 있음) 복사 아이콘으로 복사
+$('#ly-claude').onclick = () => {
+  if (!ly.style.value.trim() && !ly.themeKo.value.trim() && !ly.theme.value.trim()) return flash('스타일이나 주제를 먼저 채워 주세요.', 'warn');
+  $('#ly-claude-text').value = claudePrompt();
+  $('#ly-claude-dialog').showModal();
+  $('#ly-claude-text').scrollTop = 0;
+};
+$('#ly-claude-close').onclick = () => $('#ly-claude-dialog').close();
+$('#ly-claude-copy').onclick = async () => {
+  if (!(await copyText($('#ly-claude-text').value))) return;
+  const b = $('#ly-claude-copy');
+  b.classList.add('done');
+  setTimeout(() => b.classList.remove('done'), 1200);
+  flash('작사 요청을 복사했어요. [Claude 열기]로 새 대화를 열어 붙여넣으세요.', 'ok');
+};
+// 품질 검증 항목: ×로 빼고, Enter로 더하고, 기본 목록으로
+function renderChecks() {
+  $('#ly-checks-n').textContent = `(${lyState.checks.length})`;
+  $('#ly-checks-chips').replaceChildren(...lyState.checks.map((q, i) => {
+    const c = Object.assign(document.createElement('span'), { className: 'sb-chip-wrap' });
+    const t = Object.assign(document.createElement('span'), { className: 'sb-chip', textContent: q });
+    t.setAttribute('aria-pressed', 'false');
+    const del = Object.assign(document.createElement('button'), { type: 'button', className: 'sb-chip-del', textContent: '×', title: '이 항목 빼기' });
+    del.onclick = () => { lyState.checks.splice(i, 1); saveLy(); renderChecks(); };
+    c.append(t, del);
+    return c;
+  }));
+}
+$('#ly-checks-input').onkeydown = (e) => {
+  if (e.key !== 'Enter' || e.isComposing) return;
+  e.preventDefault();
+  let t = e.target.value.trim().replace(/\s+/g, ' ');
+  if (!t) return;
+  if (!/[?？]$/.test(t)) t += '?';
+  if (lyState.checks.includes(t)) return flash('이미 있는 항목입니다.', 'warn');
+  if (lyState.checks.length >= 20) return flash('품질 검증 항목은 20개까지 넣을 수 있어요.', 'warn');
+  lyState.checks.push(t);
+  e.target.value = '';
+  saveLy();
+  renderChecks();
+};
+$('#ly-checks-reset').onclick = () => {
+  if (!confirm('품질 검증 항목을 기본 8개로 되돌릴까요? 직접 더한 항목은 사라집니다.')) return;
+  lyState.checks = CHECKS_DEFAULT.slice();
+  saveLy();
+  renderChecks();
+};
+renderChecks();
+$('#tab-lyrics').addEventListener('click', renderLyForm);
+renderLyForm();
 renderPlan();
 renderMode();
