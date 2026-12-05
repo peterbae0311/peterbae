@@ -378,11 +378,8 @@ async function generateLyrics() {
     // 참고 가사(형식만) · 표현 스타일 · 화자 · 핵심 메시지
     ref: lyState.refOn ? refText().slice(0, 2500) : '',
     expr: exprPicked().map((x) => x.en),
-    speaker: speakerOf()?.en ?? '',
-    message: lyState.message.trim(),
     checks: lyState.checks.slice(0, 20),
     sylRange: refSylRange(),
-    story: Object.fromEntries(STORY.map(([k]) => [k, (lyState.story[k] ?? '').trim()]).filter(([, v]) => v)),
   };
   ly.gen.disabled = true;
   const t0 = performance.now();
@@ -691,10 +688,6 @@ function renderLyForm() {
     };
     return b;
   }));
-  const sp = $('#ly-speaker');
-  if (!sp.options.length) SPEAKERS.forEach((x) => sp.append(new Option(x.ko, x.id)));
-  sp.value = lyState.speaker;
-  $('#ly-message').value = lyState.message;
 }
 
 /* ---------------- Claude 웹 요청 ----------------
@@ -707,9 +700,7 @@ function claudePrompt() {
   const bars = totalBars(plan);
   const ref = lyState.refOn ? refText() : '';
   const expr = exprPicked();
-  const sp = speakerOf();
   const theme = themeForLyrics();
-  const story = STORY.filter(([k]) => (lyState.story[k] ?? '').trim());
   const L = [];
   L.push('# 작사 요청 (Suno AI용)', '', `당신은 ${ko ? '한국 대중음악' : '영미 팝'} 작사가입니다. 아래 조건에 맞춰 새 노래 가사를 써 주세요.`, '');
   L.push('## 1. 기본 정보');
@@ -717,16 +708,8 @@ function claudePrompt() {
   L.push(`- BPM: ${bpm} · 예상 길이 ${fmtLen(bars * 240 / bpm)} · 가사 한 줄 = ${barsPerLine(bpm)}마디(약 ${(barsPerLine(bpm) * 240 / bpm).toFixed(1)}초)`);
   if (ly.style.value.trim()) L.push(`- 스타일: ${ly.style.value.trim()}`);
   if (theme) L.push(`- 주제: ${theme}`);
-  if (lyState.message.trim()) L.push(`- 핵심 메시지: ${lyState.message.trim()} (제목과 후렴이 이 메시지를 담을 것)`);
-  if (sp) L.push(`- 화자: ${SPEAKERS.find((x) => x.id === lyState.speaker).ko}`);
   if (expr.length) L.push(`- 표현 스타일: ${expr.map((x) => `${x.ko}(${x.desc})`).join(', ')}`);
-  // 노래 이야기: 적은 칸은 그대로 따르고, 빈 칸은 먼저 설계하게 한다
-  L.push('', '## 2. 노래 이야기');
-  story.forEach(([k, label]) => L.push(`- ${label}: ${lyState.story[k].trim()}`));
-  L.push(story.length < STORY.length
-    ? `- ${story.length ? '비어 있는 항목(' + STORY.filter(([k]) => !(lyState.story[k] ?? '').trim()).map(([, l]) => l).join(', ') + ')은' : '아래 항목은'} 주제를 바탕으로 직접 정해 주세요: 누가 언제 어디서, 어떤 구체적인 일을 겪고, 무엇을 숨기고 있으며, 후렴에서 무엇을 고백하고, 끝에서 마음이 어떻게 달라지는지`
-    : '- 위 이야기를 벗어나지 말고, 이 화자의 하루처럼 구체적으로 써 주세요');
-  L.push('', '## 3. 가사 구조 (반드시 지킬 것)', '아래 순서와 구간별 줄 수를 그대로 지키고, 구간을 더하거나 빼거나 합치지 마세요.');
+  L.push('', '## 2. 가사 구조 (반드시 지킬 것)', '아래 순서와 구간별 줄 수를 그대로 지키고, 구간을 더하거나 빼거나 합치지 마세요.');
   const seen = new Set();
   plan.forEach((s) => {
     const tag = `[${s.name} – ${s.bars} Bars${s.en ? `: ${s.en}` : ''}]`;
@@ -738,10 +721,10 @@ function claudePrompt() {
     L.push(`${tag} ${lines}줄${s.syl ? ` · 줄별 음절 ${s.syl.slice(0, lines).join('/')}` : ''}${same}${s.ko ? ` · 부르는 방식: ${s.ko}` : ''}`);
   });
   if (ref) {
-    L.push('', '## 4. 참고 가사 (형식만 참고)', '아래 원곡 가사의 구간별 줄 수, 줄마다의 음절 수, 어절 리듬만 맞춰 주세요.',
+    L.push('', '## 3. 참고 가사 (형식만 참고)', '아래 원곡 가사의 구간별 줄 수, 줄마다의 음절 수, 어절 리듬만 맞춰 주세요.',
       '원곡의 단어·문장·이미지·후렴 문구는 절대 그대로 쓰거나 비슷하게 바꿔 쓰지 마세요. 내용은 위 주제로 새로 씁니다.', '```', ref, '```');
   }
-  L.push('', `## ${ref ? 5 : 4}. 작성 규칙`);
+  L.push('', `## ${ref ? 4 : 3}. 작성 규칙`);
   if (ko) {
     L.push('- 요즘 사람들이 실제로 말하는 자연스러운 한국어 (번역투·고어체·옛 발라드 상투어 금지)');
     L.push('- 말투(반말/존댓말)와 화자 시점을 곡 전체에서 통일');
@@ -761,8 +744,8 @@ function claudePrompt() {
   L.push('- 구간이 지날수록 감정이 자연스럽게 깊어지거나 바뀌게 (같은 말만 되풀이하지 않기)');
   L.push('- 운을 맞추려고 문법이나 의미를 깨뜨리지 않기');
   L.push('- 악기·장르 이름, 편곡 지시, 마디 수, 곡 제목을 가사 줄에 넣지 않기');
-  if (banned.length) L.push('', `## ${ref ? 6 : 5}. 금지 표현 (비슷한 변형도 금지)`, banned.join(', '));
-  const n0 = (ref ? 6 : 5) + (banned.length ? 1 : 0);
+  if (banned.length) L.push('', `## ${ref ? 5 : 4}. 금지 표현 (비슷한 변형도 금지)`, banned.join(', '));
+  const n0 = (ref ? 5 : 4) + (banned.length ? 1 : 0);
   L.push('', `## ${n0}. 출력 형식`);
   L.push('0) 이야기 설계 3줄 — 가사를 쓰기 전에 먼저: ① 화자와 순간 ② 구체적 사건과 숨긴 감정 ③ 처음과 끝에서 달라지는 마음');
   L.push(`1) 제목 후보 3개 (${ko ? '한글' : '영어'}, 짧게)`);
@@ -885,16 +868,28 @@ function setLyricsTheme(descKo, descEn = '') {
   saveLy();
 }
 // [Style Builder에서 가져오기]: 스타일·BPM·곡 길이와 함께 Theme의 영어 문장(':' 줄)을 주제·메모에 넣는다
-ly.stylePull.onclick = () => {
+ly.stylePull.onclick = async () => {
+  // Theme에 영어 짝이 없는 한글 줄(': 한글' 포함)이 있으면 먼저 영어로 번역해 Theme에 넣는다(배포 사이트에서만). 그래야 주제·메모(EN)가 채워진다
+  let untranslated = false;
+  if (typeof translateThemeLines === 'function' && conceptPairs().some((p) => p.untranslated)) {
+    ly.stylePull.disabled = true;
+    const label = ly.stylePull.textContent;
+    ly.stylePull.textContent = 'Theme 번역 중…';
+    untranslated = !(await translateThemeLines());
+    ly.stylePull.disabled = false;
+    ly.stylePull.textContent = label;
+  }
   pullStyle();
   const en = conceptParts();
-  const ko = concept.split('\n').map((l) => l.trim()).filter((l) => l && HANGUL.test(l));
+  const ko = concept.split('\n').map((l) => l.trim().replace(/^[:：]\s*/, '')).filter((l) => l && HANGUL.test(l));
   if ((!en.length && !ko.length) || !(styleOut.prose || styleOut.list || '').trim()) return; // 스타일이 없으면 pullStyle의 안내를 그대로 보인다
   // Theme의 영어 문장은 주제·메모(EN), 한글 줄은 (KO)로
   ly.theme.value = lyState.theme = en.map((p) => `${p}.`).join('\n').slice(0, 600);
   ly.themeKo.value = lyState.themeKo = ko.join('\n').slice(0, 600);
   saveLy();
-  flash('스타일·BPM과 함께 Theme을 주제·메모(EN·KO)에 넣었습니다.', 'ok');
+  flash(untranslated
+    ? '스타일·BPM과 Theme을 넣었어요. 한글 Theme을 영어로 번역하지 못해(번역은 배포 사이트에서만 돼요) 주제·메모(EN)에는 영어로 적힌 줄만 들어갔어요.'
+    : '스타일·BPM과 함께 Theme을 주제·메모(EN·KO)에 넣었습니다.', untranslated ? 'warn' : 'ok');
 };
 $('#ly-bpm-sync').onclick = () => { ly.bpm.value = lyState.bpm = sb.bpm; saveLy(); renderPlan(); };
 ly.gen.onclick = generateLyrics;
@@ -964,8 +959,6 @@ $('#ly-reset').onclick = () => {
   Object.assign(lyState, { style: '', len: 0, bpm: 0, theme: '', cleared: true, versions: [], cur: -1, manual: { title: '', en: '', ko: '' } });
   ly.style.value = ly.theme.value = ly.bpm.value = ly.len.value = ly.styleKo.value = ly.themeKo.value = '';
   lyState.styleKo = lyState.themeKo = '';
-  lyState.story = { moment: '', event: '', hidden: '', say: '', end: '' };
-  document.querySelectorAll('[data-story]').forEach((el) => { el.value = ''; });
   ly.mTitle.value = ly.mEn.value = ly.mKo.value = '';
   ly.styleSrc.textContent = '';
   saveLy();
@@ -985,12 +978,6 @@ document.querySelectorAll('[data-ly-copy]').forEach((b) => {
   };
 });
 $('#ly-ref').onchange = (e) => { lyState.refOn = e.target.checked; saveLy(); renderLyForm(); };
-document.querySelectorAll('[data-story]').forEach((el) => {
-  el.value = lyState.story[el.dataset.story] ?? '';
-  el.oninput = () => { lyState.story[el.dataset.story] = el.value; saveLy(); };
-});
-$('#ly-speaker').onchange = (e) => { lyState.speaker = e.target.value; saveLy(); };
-$('#ly-message').oninput = (e) => { lyState.message = e.target.value; saveLy(); };
 // [Claude용 요청 복사]: 팝업에 요청 내용을 보여 주고(고칠 수 있음) 복사 아이콘으로 복사
 $('#ly-claude').onclick = () => {
   if (!ly.style.value.trim() && !ly.themeKo.value.trim() && !ly.theme.value.trim()) return flash('스타일이나 주제를 먼저 채워 주세요.', 'warn');

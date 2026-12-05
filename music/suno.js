@@ -777,10 +777,57 @@ try {
 } catch {}
 
 const HANGUL = /[가-힣ㄱ-ㅎㅏ-ㅣ]/;
-function conceptParts(text = concept) {
+// Theme 칸 → [{ en, ko, untranslated? }] 순서대로: '한글 줄 + : 영어 줄' 짝, 영어만 쓴 줄, 영어 짝이 없는 한글 줄(untranslated)
+const koThemeClean = (l) => l.replace(/^(주제|리듬|분위기)\s*[:：]\s*/, '').replace(/\(영어만\)/, '').replace(/[.\s]+$/, '').trim();
+function conceptPairs(text = concept) {
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
-  const english = lines.filter((l) => /^[:：]/.test(l)).map((l) => l.slice(1).trim());
-  return (english.length ? english : lines.filter((l) => !HANGUL.test(l))).map((p) => p.replace(/[.\s]+$/, '')).filter(Boolean);
+  const out = [];
+  lines.forEach((l, i) => {
+    // ': 한글'처럼 영어 자리에 한글을 쓴 줄도 번역할 줄로 본다(번역하면 그 줄을 ': 영어'로 바꾸고 한글은 위 줄로 남긴다)
+    if (/^[:：]/.test(l) && HANGUL.test(l)) {
+      const ko = koThemeClean(l.slice(1).trim());
+      if (ko) out.push({ en: '', ko, untranslated: true, line: i, colon: true });
+    } else if (/^[:：]/.test(l)) {
+      const prev = lines[i - 1];
+      out.push({ en: l.slice(1).trim().replace(/[.\s]+$/, ''), ko: prev && HANGUL.test(prev) && !/^[:：]/.test(prev) ? koThemeClean(prev) : '' });
+    } else if (!HANGUL.test(l)) out.push({ en: l.replace(/[.\s]+$/, ''), ko: '' });
+    else if (koThemeClean(l)) {
+      // 한글 줄은 바로 아래가 ': 영어'(또는 같은 뜻의 ': 한글')일 때만 짝이 있는 것. 아니면 번역할 줄
+      const next = lines[i + 1] ?? '';
+      const paired = /^[:：]/.test(next) && (!HANGUL.test(next) || koThemeClean(next.slice(1).trim()) === koThemeClean(l));
+      if (!paired) out.push({ en: '', ko: koThemeClean(l), untranslated: true, line: i });
+    }
+  });
+  return out;
+}
+// 영어 Theme 문장(영어 스타일·가사 탭 주제(EN)에 쓰는 것): 영어 짝이 없는 한글 줄은 빼고
+function conceptParts(text = concept) {
+  return conceptPairs(text).map((p) => p.en).filter(Boolean);
+}
+// [생성] 전에: 영어 짝이 없는 한글 Theme 줄을 영어로 번역해 바로 아래에 ': 영어' 줄로 넣는다(허브 번역). 못 하면 false
+async function translateThemeLines() {
+  const un = conceptPairs().filter((p) => p.untranslated);
+  if (!un.length) return true;
+  try {
+    const r = await fetch('/api/music/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: un.map((p) => p.ko).join('\n').slice(0, 500) }) });
+    const data = await r.json().catch(() => null);
+    if (!r.ok || !Array.isArray(data?.lines) || data.lines.length < un.length) throw new Error(data?.error || 'NO_SERVER');
+    const lines = concept.split('\n').map((l) => l.trim()).filter(Boolean);
+    // 뒤에서부터 넣어야 앞 줄 번호가 밀리지 않는다
+    [...un].reverse().forEach((p) => {
+      const en = String(data.lines[un.indexOf(p)] ?? '').trim().replace(/[.\s]+$/, '');
+      if (!en || HANGUL.test(en)) return;
+      if (!p.colon) { lines.splice(p.line + 1, 0, `: ${en}`); return; }
+      // ': 한글' 줄 → 한글은 바로 위 한글 줄로 남기고(이미 한글 줄이 있으면 그대로) 그 줄은 ': 영어'로
+      const prev = lines[p.line - 1];
+      const hasKo = prev && HANGUL.test(prev) && !/^[:：]/.test(prev) && koThemeClean(prev) === p.ko; // 위 줄이 같은 뜻의 한글일 때만 그대로 둔다
+      lines.splice(p.line, 1, ...(hasKo ? [] : [p.ko]), `: ${en}`);
+    });
+    setConcept(lines.join('\n'));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // renderSb가 행을 매번 새로 그려도 입력 중인 내용이 사라지지 않게 Theme 행은 한 번만 만들어 재사용한다
@@ -924,9 +971,13 @@ const introKo = (v) => {
   const term = (t) => byId[Object.keys(SUNO_TERM).find((id) => SUNO_TERM[id] === t)]?.ko ?? t;
   return v.split(' and ').map((p) => (p === 'drum fill' ? '드럼 필' : term(p))).join(' + ');
 };
+// 직접 추가 항목의 한글: 곡 분석 구조는 영어(song structure: …)와 같은 구간 목록, 그 밖은 '곡 분석' 같은 내부 이름표를 뗀다
+const customKo = (x) => (x.auto === 'structure' && x.secs?.length
+  ? `곡 구조: ${x.secs.map((s) => s.name.replace(/\s*(\d+|[A-Z])$/, '')).join(', ')}`
+  : (x.ko || x.en).replace(/^곡 분석\s*/, '').replace(/\s*·\s*원곡 가사 형태$/, ''));
 function stepValuesKo(n, s = sb) {
   const ko = (key, arr) => arr.filter(Boolean).map((v) => optKo(key, v));
-  const custom = (s.custom?.[n] ?? []).filter((x) => !x.off).map((x) => x.ko || x.en);
+  const custom = (s.custom?.[n] ?? []).filter((x) => !x.off).map(customKo);
   const inst = (id) => byId[id]?.ko ?? id;
   switch (n) {
     case 1: return [s.intro && `인트로: ${introKo(s.intro)}`, s.outro && `아웃트로: ${optKo('outro', s.outro)}`, ...custom];
@@ -942,15 +993,19 @@ function stepValuesKo(n, s = sb) {
     default: return [];
   }
 }
-function styleKo(s = sb) {
-  const theme = concept.split('\n').map((l) => l.trim()).filter((l) => l && HANGUL.test(l));
-  const lines = theme.length ? [`Theme : ${theme.join(' / ')}`] : conceptParts().length ? [`Theme : ${conceptParts().join(' / ')}`] : [];
+// 영어 Theme 문장(conceptParts)마다 짝이 되는 한글: Theme 칸에서 ': 영어' 줄 바로 앞의 한글 줄('주제:' 같은 이름표는 뗀다).
+// 짝이 없으면 영어 문장 그대로. 영어 스타일에 들어간 문장만(1,000자 맞추기로 덜어 낸 문장은 빼고) 같은 순서로
+function themeKoParts(enParts) {
+  const pairs = conceptPairs();
+  return enParts.map((p) => (pairs.find((x) => (x.en || x.ko) === p)?.ko || p).replace(/[.\s]+$/, '')).filter(Boolean);
+}
+function styleKo(s = sb, parts = conceptParts()) {
+  const th = themeKoParts(parts);
+  const lines = th.length ? [`Theme : ${th.map((p) => `${p}.`).join(' ')}`] : [];
   SB_STEPS.filter((st) => st.n !== 11).forEach((st) => {
     const v = stepValuesKo(st.n, s).filter(Boolean);
     if (v.length) lines.push(`${st.n}.${st.ko} : ${v.join(', ')}`);
   });
-  const excl = exclKo(s);
-  if (excl.length) lines.push(`제외 : ${excl.join(', ')}`);
   return lines.join('\n');
 }
 const exclKo = (s) => [...new Set([...s.excl.map((x) => optKo('excl', x)), ...(s.custom?.[11] ?? []).filter((x) => !x.off).map((x) => x.ko || x.en), ...(s.vocal === 'instrumental' ? ['보컬'] : [])])];
@@ -964,13 +1019,12 @@ function josa(word, withB, withoutB) {
   return `${word}${b ? withB : withoutB}`;
 }
 // 문장형(한글): 영어 문장형과 같은 순서로 — 분위기·장르·빠르기 → 시작 → 악기 → 화성 → 편곡 → 사운드 → 보컬 → 끝맺음
-function styleKoProse(s = sb) {
+function styleKoProse(s = sb, parts = conceptParts()) {
   const v = (n) => stepValuesKo(n, s).filter(Boolean);
-  const custom = (n) => (s.custom?.[n] ?? []).filter((x) => !x.off).map((x) => x.ko || x.en);
+  const custom = (n) => (s.custom?.[n] ?? []).filter((x) => !x.off).map(customKo);
   const out = [];
-  const theme = concept.split('\n').map((l) => l.trim()).filter((l) => l && HANGUL.test(l));
-  if (theme.length) out.push(`${theme.join(' / ')}.`);
-  else if (conceptParts().length) out.push(`${conceptParts().join('. ')}.`);
+  const th = themeKoParts(parts);
+  if (th.length) out.push(`${th.join('. ')}.`);
   const mood = s.mood.map((m) => optKo('mood', m));
   const genre = [s.genre, s.genreCustom, ...custom(4)].filter(Boolean).join('·');
   const head = [mood.length ? `${mood.join('·')} 분위기` : '', s.energy ? `에너지 ${optKo('energy', s.energy)}` : '', ...custom(6)].filter(Boolean).join(', ');
@@ -984,12 +1038,15 @@ function styleKoProse(s = sb) {
   if (v(7).length) out.push(`${v(7).join(', ')}.`);
   if (v(8).length) out.push(`${v(8).join(', ')}.`);
   if (v(9).length) out.push(`${v(9).join(', ')}.`);
-  if (v(10).length) out.push(s.vocal === 'instrumental' ? '보컬 없는 연주곡.' : `${v(10).join(', ')} 보컬.`);
+  // 보컬: 고른 음색·종류만 '… 보컬'로 묶고, 직접 추가 항목(노래 흐름 등)은 따로 한 문장씩(영어 문장형과 같은 꼴)
+  const c10 = custom(10);
+  const vocal10 = v(10).filter((x) => !c10.includes(x));
+  if (s.vocal === 'instrumental') out.push('보컬 없는 연주곡.');
+  else if (vocal10.length) out.push(`${vocal10.join(', ')} 보컬.`);
+  c10.forEach((c) => out.push(`${c}.`));
   if (s.outro) out.push(`${josa(optKo('outro', s.outro), '으로', '로')} 마무리.`);
   custom(1).forEach((c) => out.push(`${c}.`));
-  const excl = exclKo(s);
-  if (excl.length) out.push(`제외: ${excl.join(', ')}.`);
-  return out.join(' ');
+  return out.join(' '); // 제외는 영어처럼 Exclude 칸에 따로
 }
 
 /* ---------------- 문장형 출력 ----------------
@@ -1086,29 +1143,44 @@ function fitStyle(make, s, parts) {
     text = next;
   }
   let dropped = 0;
-  while (text.length > STYLE_LIMIT && dropped < parts.length) text = make(cur, parts.slice(++dropped));
-  if (dropped) cut.push(`Theme 앞 ${dropped}문장`);
+  // Theme은 주제 → 리듬 → 분위기 순이라, 넘치면 뒤(분위기·리듬)부터 덜어 내고 주제는 끝까지 남긴다
+  while (text.length > STYLE_LIMIT && dropped < parts.length) text = make(cur, parts.slice(0, parts.length - ++dropped));
+  if (dropped) cut.push(`Theme 뒤 ${dropped}문장`);
   if (text.length > STYLE_LIMIT) {
     text = text.slice(0, STYLE_LIMIT);
     cut.push('끝부분');
   }
-  return { text, cut };
+  return { text, cut, s: cur, dropped };
 }
 
-function generateStyle() {
+async function generateStyle() {
   // 11번(제외)은 Exclude Styles 칸으로 따로 내보내므로 스타일 목록에서 뺀다
   const steps = SB_STEPS.filter((st) => st.n !== 11);
-  const parts = conceptParts();
+  // Theme에 영어 짝이 없는 한글 줄(예: 주제만 한글)이 있으면 먼저 번역해 넣는다. 번역을 못 하면 영어 스타일에 한글 그대로
+  const gen = $('#sb-gen');
+  let untranslated = false;
+  if (conceptPairs().some((p) => p.untranslated)) {
+    gen.disabled = true;
+    const label = gen.textContent;
+    gen.textContent = 'Theme 번역 중…';
+    untranslated = !(await translateThemeLines());
+    gen.disabled = false;
+    gen.textContent = label;
+  }
+  const parts = conceptPairs().map((p) => p.en || p.ko).filter(Boolean);
   const anyCustom = Object.keys(sb.custom).some((n) => customOf(n).length);
   if (styleLines(sb, steps).length <= 1 && !sb.feel.length && !parts.length && !anyCustom) return flash('항목을 하나 이상 고르거나 Theme을 적어 주세요.', 'warn');
   // 목록형은 'Theme : 문장. 문장.' 한 줄을 맨 위에
   const conceptLine = (ps) => (ps.length ? [`Theme : ${ps.map((p) => `${p}.`).join(' ')}`] : []);
-  const list = fitStyle((s, ps) => [...conceptLine(ps), ...styleLines(s, steps)].join('\n'), sb, parts);
-  const prose = fitStyle((s, ps) => styleProse(s, ps, { withExcl: false }), sb, parts);
-  styleOut = { list: list.text, prose: prose.text, cut: { list: list.cut, prose: prose.cut }, excl: excludeWords(sb).join(', '), ko: { list: styleKo(), prose: styleKoProse() } };
+  // 1,000자에 맞춰 줄이지 않고 전체 스타일을 그대로 보여 준다(넘으면 글자 수 옆에 안내만). fitStyle은 쓰지 않는다
+  const whole = (make) => ({ text: make(sb, parts), cut: [], s: sb, dropped: 0 });
+  const list = whole((s, ps) => [...conceptLine(ps), ...styleLines(s, steps)].join('\n'));
+  const prose = whole((s, ps) => styleProse(s, ps, { withExcl: false }));
+  styleOut = { list: list.text, prose: prose.text, cut: { list: list.cut, prose: prose.cut }, excl: excludeWords(sb).join(', '), ko: { list: styleKo(list.s, parts.slice(0, parts.length - list.dropped)), prose: styleKoProse(prose.s, parts.slice(0, parts.length - prose.dropped)) } };
   styleSnapshot = styleState();
   try { localStorage.setItem('music.suno.styleOut', JSON.stringify(styleOut)); localStorage.setItem('music.suno.styleSnap', styleSnapshot); } catch {}
   showStyle();
+  if (untranslated) flash('Theme의 한글 줄을 영어로 번역하지 못해(번역은 배포 사이트에서만 돼요) 영어 스타일에 한글 그대로 넣었어요. Theme에 ": 영어 문장" 줄을 직접 적으면 영어로 들어가요.', 'warn');
 }
 
 function clearStyle() {
@@ -1123,7 +1195,7 @@ function renderStyleCount() {
   const stale = text && styleSnapshot !== styleState();
   const el = $('#sb-style-count');
   const cut = styleOut.cut?.[styleFmt] ?? [];
-  el.textContent = text ? `${text.length}/${STYLE_LIMIT}자${cut.length ? ` · 1,000자에 맞추려고 뺀 것: ${cut.join(', ')}` : ''}${stale ? ' · 선택이 바뀌었습니다. [생성]을 다시 누르세요' : ''}` : '';
+  el.textContent = text ? `${text.length}자${text.length > STYLE_LIMIT ? ` · Suno는 ${STYLE_LIMIT.toLocaleString()}자까지 받아요(넘는 뒷부분은 잘릴 수 있어요)` : ''}${cut.length ? ` · 뺀 것: ${cut.join(', ')}` : ''}${stale ? ' · 선택이 바뀌었습니다. [생성]을 다시 누르세요' : ''}` : '';
   el.classList.toggle('warn', text.length > STYLE_LIMIT || !!stale);
 }
 
